@@ -1,0 +1,28 @@
+# Web framework
+# Note: pydantic pin removed — pipecat-ai 0.0.108 requires pydantic>=2.10.6
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.10.6
+pydantic-settings>=2.6.0
+python-dotenv>=1.0.0
+
+# Browser automation
+playwright>=1.48.0
+playwright-stealth>=1.0.6
+
+# Audio I/O (system-level only, no local models)
+pyaudio>=0.2.14
+numpy>=1.26.0
+
+# Voice pipeline
+# - silero: Silero VAD (local, free)
+# - deepgram: Deepgram STT SDK
+# - Cartesia TTS is built into pipecat core (no separate extra needed)
+pipecat-ai[silero,deepgram]==0.0.108
+
+# LLM (used directly, not via pipecat)
+openai>=1.74.0
+
+# Utilities
+httpx>=0.27.0
+aiofiles>=24.0.0

@@ -1,0 +1,72 @@
+"""
+Callisto — Configuration
+All settings read from .env file via pydantic-settings.
+"""
+from functools import lru_cache
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    # === LLM: OpenAI ===
+    openai_api_key: str
+    openai_model: str = "gpt-4o-mini"
+
+    # === STT: Deepgram ===
+    deepgram_api_key: str
+    deepgram_model: str = "nova-2"
+    deepgram_language: str = "en-US"
+    deepgram_endpointing: int = 200  # ms of silence to finalize utterance
+
+    # === TTS Provider ===
+    tts_provider: str = "elevenlabs"  # "elevenlabs" or "cartesia"
+
+    # === TTS: ElevenLabs (primary) ===
+    elevenlabs_api_key: str = ""
+    elevenlabs_voice_id: str = "21m00Tcm4TlvDq8ikWAM"  # Rachel
+    elevenlabs_model: str = "eleven_flash_v2_5"
+
+    # === TTS: Cartesia (fallback) ===
+    cartesia_api_key: str = ""
+    cartesia_voice_id: str = "829ccd10-f8b3-43cd-b8a0-4aeaa81f3b30"
+    cartesia_model: str = "sonic-2"
+
+    # === Bot Persona ===
+    bot_persona_name: str = "Aria"
+    bot_system_prompt: str = (
+        "You are Aria, a helpful AI assistant participating in this meeting. "
+        "Keep responses concise and conversational — 1 to 3 sentences. "
+        "You are speaking out loud, so avoid markdown, bullet points, or lists. "
+        "If you don't understand something, ask a short clarifying question."
+    )
+
+    # === Audio (macOS BlackHole — dual devices) ===
+    blackhole_input_device_name: str = "BlackHole 2ch"   # Chrome meeting audio → Python
+    blackhole_output_device_name: str = "BlackHole 16ch"  # Python TTS → Chrome mic
+
+    # === VAD tuning ===
+    vad_stop_secs: float = 0.8  # seconds of silence before utterance ends
+
+    # === Browser ===
+    chrome_executable_path: str = (
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    )
+    chrome_profile_dir: str = "./chrome_profile"
+
+    # === Service ===
+    fastapi_host: str = "127.0.0.1"
+    fastapi_port: int = 8765
+    max_concurrent_sessions: int = 1
+    silence_timeout_sec: int = 300  # auto-leave after 5min of silence
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Cached settings singleton — import this everywhere."""
+    return Settings()

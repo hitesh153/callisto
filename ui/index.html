@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Callisto</title>
+  <style>
+    :root {
+      --bg: #0f0f11;
+      --surface: #18181b;
+      --border: #27272a;
+      --accent: #8b5cf6;
+      --accent-dim: #6d28d9;
+      --text: #f4f4f5;
+      --text-muted: #71717a;
+      --green: #22c55e;
+      --yellow: #eab308;
+      --red: #ef4444;
+      --blue: #3b82f6;
+      --radius: 10px;
+      --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 14px;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ── Header ── */
+    header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 18px 24px;
+      border-bottom: 1px solid var(--border);
+    }
+    .logo {
+      width: 32px; height: 32px;
+      background: var(--accent);
+      border-radius: 8px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 16px;
+    }
+    header h1 { font-size: 18px; font-weight: 600; letter-spacing: -0.3px; }
+    header .tagline { color: var(--text-muted); font-size: 12px; }
+    .health-dot {
+      margin-left: auto;
+      display: flex; align-items: center; gap: 6px;
+      font-size: 12px; color: var(--text-muted);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
+    .dot.ok { background: var(--green); }
+    .dot.warn { background: var(--yellow); }
+    .dot.err { background: var(--red); }
+
+    /* ── Main layout ── */
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 360px 1fr;
+      gap: 0;
+      height: calc(100vh - 65px);
+    }
+
+    /* ── Left panel ── */
+    .left {
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+    }
+    .panel { padding: 20px; border-bottom: 1px solid var(--border); }
+    .panel h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--text-muted); margin-bottom: 14px; }
+
+    label { display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 5px; margin-top: 12px; }
+    label:first-of-type { margin-top: 0; }
+
+    input[type="text"], input[type="url"], textarea, select {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      color: var(--text);
+      padding: 9px 12px;
+      font-size: 13px;
+      font-family: var(--font);
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    input:focus, textarea:focus { border-color: var(--accent); }
+    textarea { resize: vertical; min-height: 72px; }
+
+    .btn {
+      display: flex; align-items: center; justify-content: center; gap: 7px;
+      width: 100%;
+      padding: 10px 16px;
+      border: none; border-radius: var(--radius);
+      font-size: 13px; font-weight: 500;
+      cursor: pointer;
+      transition: opacity 0.15s, transform 0.1s;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: var(--accent); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--accent-dim); }
+    .btn-danger { background: #3f1d1d; color: var(--red); border: 1px solid #5c2626; }
+    .btn-danger:hover:not(:disabled) { background: #5c2626; }
+
+    .details-toggle {
+      font-size: 11px; color: var(--text-muted); cursor: pointer;
+      padding: 6px 0; display: flex; align-items: center; gap: 5px;
+      user-select: none; list-style: none; margin-top: 10px;
+    }
+    .details-toggle::marker { display: none; }
+    details[open] .details-toggle::before { content: "▾ "; }
+    .details-toggle::before { content: "▸ "; }
+
+    /* ── Sessions list ── */
+    .sessions-list { display: flex; flex-direction: column; gap: 10px; }
+    .session-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 14px;
+      display: flex; flex-direction: column; gap: 6px;
+      cursor: pointer;
+      transition: border-color 0.15s;
+    }
+    .session-card:hover, .session-card.active { border-color: var(--accent); }
+    .session-card-header { display: flex; align-items: center; gap: 8px; }
+    .session-id { font-family: monospace; font-size: 12px; color: var(--text-muted); }
+    .session-url { font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .badge {
+      font-size: 10px; font-weight: 600; padding: 2px 7px;
+      border-radius: 99px; text-transform: uppercase; letter-spacing: 0.5px;
+      margin-left: auto; white-space: nowrap;
+    }
+    .badge-joining  { background: #1c2a3a; color: var(--blue); }
+    .badge-in_meeting { background: #14281e; color: var(--green); }
+    .badge-listening { background: #14281e; color: var(--green); }
+    .badge-speaking { background: #2a1c3a; color: var(--accent); }
+    .badge-leaving  { background: #2a2214; color: var(--yellow); }
+    .badge-ended    { background: #1e1e1e; color: var(--text-muted); }
+    .badge-error    { background: #2a1414; color: var(--red); }
+
+    .participants { font-size: 11px; color: var(--text-muted); }
+
+    .empty-state {
+      padding: 32px 20px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 13px;
+      line-height: 1.6;
+    }
+
+    /* ── Right panel: transcript ── */
+    .right {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .transcript-header {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 10px;
+    }
+    .transcript-header h2 { font-size: 13px; font-weight: 500; }
+    .transcript-header .session-label { color: var(--text-muted); font-family: monospace; font-size: 12px; }
+    .transcript-feed {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .transcript-entry {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      max-width: 75%;
+    }
+    .transcript-entry.out { align-self: flex-end; align-items: flex-end; }
+    .transcript-entry.in  { align-self: flex-start; }
+    .entry-meta { font-size: 10px; color: var(--text-muted); display: flex; gap: 6px; }
+    .entry-bubble {
+      padding: 9px 13px;
+      border-radius: 12px;
+      font-size: 13px;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+    .entry-bubble.out {
+      background: var(--accent);
+      color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+    .entry-bubble.in {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 4px;
+    }
+
+    .no-session {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+      gap: 8px;
+    }
+    .no-session .icon { font-size: 36px; opacity: 0.3; }
+
+    /* ── Scrollbar ── */
+    ::-webkit-scrollbar { width: 5px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="logo">🛰</div>
+  <div>
+    <h1>Callisto</h1>
+    <div class="tagline">AI Meeting Bot</div>
+  </div>
+  <div class="health-dot">
+    <div class="dot" id="health-dot"></div>
+    <span id="health-label">checking...</span>
+  </div>
+</header>
+
+<main>
+  <!-- Left: controls + sessions -->
+  <div class="left">
+
+    <!-- Join form -->
+    <div class="panel">
+      <h2>New Session</h2>
+
+      <label for="meeting-url">Google Meet URL</label>
+      <input type="url" id="meeting-url" placeholder="https://meet.google.com/abc-defg-hij" />
+
+      <label for="persona-name">Bot Name</label>
+      <input type="text" id="persona-name" placeholder="Aria" value="Aria" />
+
+      <details>
+        <summary class="details-toggle">Advanced options</summary>
+        <label for="context">Meeting context (injected into system prompt)</label>
+        <textarea id="context" placeholder="E.g. This is a sales call with Acme Corp. Our ICP is..."></textarea>
+        <label for="system-prompt">Override system prompt (optional)</label>
+        <textarea id="system-prompt" placeholder="Leave blank to use the default persona prompt"></textarea>
+      </details>
+
+      <div style="margin-top: 14px;">
+        <button class="btn btn-primary" id="join-btn" onclick="joinMeeting()">
+          🛰 Join Meeting
+        </button>
+      </div>
+    </div>
+
+    <!-- Active sessions -->
+    <div class="panel" style="flex: 1; border-bottom: none;">
+      <h2>Sessions</h2>
+      <div class="sessions-list" id="sessions-list">
+        <div class="empty-state">No active sessions yet.<br />Paste a Meet URL above to start.</div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- Right: transcript -->
+  <div class="right" id="right-panel">
+    <div class="no-session">
+      <div class="icon">🛰</div>
+      <div>Select a session to view the live transcript</div>
+    </div>
+  </div>
+</main>
+
+<script>
+  const API = 'http://127.0.0.1:8765';
+  const WS_API = 'ws://127.0.0.1:8765';
+
+  let sessions = {};         // session_id → { status, ws, ... }
+  let activeSessionId = null;
+  let pollInterval = null;
+
+  // ── Health check ──────────────────────────────────────────────────────────
+
+  async function checkHealth() {
+    try {
+      const res = await fetch(`${API}/health`);
+      const data = await res.json();
+      const dot = document.getElementById('health-dot');
+      const label = document.getElementById('health-label');
+
+      if (data.blackhole === 'found') {
+        dot.className = 'dot ok';
+        label.textContent = `Online · ${data.active_sessions}/${data.max_sessions} sessions`;
+      } else {
+        dot.className = 'dot warn';
+        label.textContent = 'BlackHole not found';
+      }
+    } catch {
+      document.getElementById('health-dot').className = 'dot err';
+      document.getElementById('health-label').textContent = 'Service offline';
+    }
+  }
+
+  // ── Join ──────────────────────────────────────────────────────────────────
+
+  async function joinMeeting() {
+    const url = document.getElementById('meeting-url').value.trim();
+    if (!url) { alert('Please enter a Google Meet URL'); return; }
+
+    const payload = {
+      meeting_url: url,
+      persona_name: document.getElementById('persona-name').value.trim() || 'Aria',
+      context: document.getElementById('context').value.trim() || null,
+      system_prompt: document.getElementById('system-prompt').value.trim() || null,
+    };
+
+    document.getElementById('join-btn').disabled = true;
+
+    try {
+      const res = await fetch(`${API}/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const err = await res.json();
+        alert(`Error: ${err.detail}`);
+        return;
+      }
+
+      const data = await res.json();
+      sessions[data.session_id] = {
+        session_id: data.session_id,
+        status: 'joining',
+        meeting_url: url,
+        persona_name: payload.persona_name,
+        transcript: [],
+        ws: null,
+      };
+
+      renderSessions();
+      selectSession(data.session_id);
+
+    } catch (e) {
+      alert(`Could not reach Callisto service: ${e.message}`);
+    } finally {
+      document.getElementById('join-btn').disabled = false;
+    }
+  }
+
+  // ── Leave ─────────────────────────────────────────────────────────────────
+
+  async function leaveSession(sessionId, e) {
+    e.stopPropagation();
+    await fetch(`${API}/leave`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId }),
+    });
+  }
+
+  // ── Session selection ─────────────────────────────────────────────────────
+
+  function selectSession(sessionId) {
+    activeSessionId = sessionId;
+    renderSessions();
+    renderTranscriptPanel(sessionId);
+    connectWebSocket(sessionId);
+  }
+
+  // ── WebSocket connection ──────────────────────────────────────────────────
+
+  function connectWebSocket(sessionId) {
+    const sess = sessions[sessionId];
+    if (!sess) return;
+    if (sess.ws && sess.ws.readyState <= 1) return; // already connected
+
+    const ws = new WebSocket(`${WS_API}/ws/transcript/${sessionId}`);
+    sess.ws = ws;
+
+    ws.onmessage = (event) => {
+      const entry = JSON.parse(event.data);
+      if (!sessions[sessionId]) return;
+      sessions[sessionId].transcript.push(entry);
+      if (activeSessionId === sessionId) appendTranscriptEntry(entry);
+    };
+
+    ws.onclose = () => {
+      if (sessions[sessionId]) sessions[sessionId].ws = null;
+    };
+
+    // Keepalive ping every 25s
+    const ping = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) ws.send('ping');
+      else clearInterval(ping);
+    }, 25000);
+  }
+
+  // ── Polling ───────────────────────────────────────────────────────────────
+
+  async function pollSessions() {
+    try {
+      const res = await fetch(`${API}/sessions`);
+      if (!res.ok) return;
+      const data = await res.json();
+
+      data.forEach(s => {
+        if (!sessions[s.session_id]) {
+          sessions[s.session_id] = { ...s, transcript: s.transcript || [], ws: null };
+        } else {
+          sessions[s.session_id] = {
+            ...sessions[s.session_id],
+            ...s,
+          };
+        }
+      });
+
+      renderSessions();
+      checkHealth();
+    } catch { /* service offline */ }
+  }
+
+  // ── Render sessions list ──────────────────────────────────────────────────
+
+  function renderSessions() {
+    const container = document.getElementById('sessions-list');
+    const ids = Object.keys(sessions);
+
+    if (ids.length === 0) {
+      container.innerHTML = '<div class="empty-state">No active sessions yet.<br/>Paste a Meet URL above to start.</div>';
+      return;
+    }
+
+    container.innerHTML = ids.map(id => {
+      const s = sessions[id];
+      const isActive = id === activeSessionId;
+      const badgeClass = `badge badge-${s.status || 'joining'}`;
+      const canLeave = !['ended', 'error', 'leaving'].includes(s.status);
+      const shortUrl = s.meeting_url ? s.meeting_url.replace('https://meet.google.com/', 'meet.google.com/') : '';
+
+      return `
+        <div class="session-card ${isActive ? 'active' : ''}" onclick="selectSession('${id}')">
+          <div class="session-card-header">
+            <span class="session-id">${id}</span>
+            <span class="${badgeClass}">${s.status || 'joining'}</span>
+          </div>
+          <div class="session-url">${shortUrl}</div>
+          <div style="display:flex; align-items:center; gap:8px; margin-top:2px;">
+            <span class="participants">
+              ${s.participant_count != null ? `👥 ${s.participant_count} participant${s.participant_count !== 1 ? 's' : ''}` : ''}
+            </span>
+            ${canLeave ? `<button class="btn btn-danger" style="width:auto; padding:4px 10px; font-size:11px; margin-left:auto;" onclick="leaveSession('${id}', event)">Leave</button>` : ''}
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  // ── Render transcript panel ───────────────────────────────────────────────
+
+  function renderTranscriptPanel(sessionId) {
+    const sess = sessions[sessionId];
+    const right = document.getElementById('right-panel');
+
+    right.innerHTML = `
+      <div class="transcript-header">
+        <h2>${sess?.persona_name || 'Aria'}</h2>
+        <span class="session-label">#${sessionId}</span>
+        ${sess?.status === 'in_meeting' || sess?.status === 'listening' || sess?.status === 'speaking'
+          ? '<span class="badge badge-in_meeting" style="margin-left:auto;">● Live</span>'
+          : ''}
+      </div>
+      <div class="transcript-feed" id="transcript-feed">
+        ${sess?.transcript?.length === 0
+          ? '<div style="color:var(--text-muted); font-size:13px; margin-top:20px; text-align:center;">Waiting for the meeting to start...</div>'
+          : (sess?.transcript || []).map(renderEntry).join('')}
+      </div>
+    `;
+
+    scrollToBottom();
+  }
+
+  function renderEntry(entry) {
+    const dir = entry.direction;
+    const time = new Date(entry.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return `
+      <div class="transcript-entry ${dir}">
+        <div class="entry-meta">
+          <span>${dir === 'out' ? '🛰 ' + (entry.speaker || 'Bot') : '👤 ' + (entry.speaker || 'Participant')}</span>
+          <span>${time}</span>
+        </div>
+        <div class="entry-bubble ${dir}">${escHtml(entry.text)}</div>
+      </div>
+    `;
+  }
+
+  function appendTranscriptEntry(entry) {
+    const feed = document.getElementById('transcript-feed');
+    if (!feed) return;
+    // Remove "waiting" placeholder if present
+    const placeholder = feed.querySelector('div[style]');
+    if (placeholder) placeholder.remove();
+
+    feed.insertAdjacentHTML('beforeend', renderEntry(entry));
+    scrollToBottom();
+  }
+
+  function scrollToBottom() {
+    const feed = document.getElementById('transcript-feed');
+    if (feed) feed.scrollTop = feed.scrollHeight;
+  }
+
+  function escHtml(str) {
+    return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  }
+
+  // ── Init ──────────────────────────────────────────────────────────────────
+
+  checkHealth();
+  pollSessions();
+  pollInterval = setInterval(pollSessions, 3000);
+</script>
+
+</body>
+</html>
