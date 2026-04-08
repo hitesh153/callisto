@@ -38,6 +38,8 @@ CHROME_ARGS = [
     # Disable all WebRTC audio processing (AGC, AEC, NS) at the engine level
     "--disable-webrtc-apm-in-audio-service",
     "--agc-startup-min-volume=0",
+    # Disable hardware-level noise suppression globally
+    "--enable-blink-features=DisableHardwareNoiseSuppression",
 ]
 
 

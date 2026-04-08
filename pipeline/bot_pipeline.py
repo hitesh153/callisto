@@ -2,13 +2,18 @@
 Callisto — Bot Pipeline
 Assembles the full Pipecat voice pipeline and manages the session run loop.
 
-Pipeline (dual BlackHole devices):
+Pipeline (dual BlackHole devices, streaming LLM→TTS):
   LocalAudioInputTransport (BlackHole 2ch — meeting audio)
-    → VADProcessor          [LOCAL — Silero, gates audio on speech]
-    → DeepgramSTTService    [API — speech to text]
-    → OpenAILLMProcessor    [API — GPT-4o-mini response]
-    → ElevenLabsTTSService  [API — text to speech]
+    → VADProcessor             [LOCAL — Silero, gates audio on speech]
+    → DeepgramSTTService       [API — speech to text]
+    → TranscriptLogger         [LOCAL — fires on_heard callback]
+    → UserContextAggregator    [LOCAL — TranscriptionFrame → LLMContextFrame]
+    → OpenAILLMService         [API — streams tokens via LLMTextFrame]
+    → ElevenLabsTTSService     [API — synthesizes per-sentence as tokens arrive]
+    → AudioResampler           [LOCAL — 24kHz mono → 48kHz stereo]
     → LocalAudioOutputTransport (BlackHole 16ch — bot speech to Chrome mic)
+    → AssistantContextAggregator [LOCAL — captures LLM response into context]
+    → LLMFullResponseAggregator  [LOCAL — fires on_spoken callback]
 """
 from __future__ import annotations
 
@@ -33,21 +38,47 @@ from config import get_settings
 from models.schemas import TranscriptEntry
 from pipeline.stt_processor import build_stt
 from pipeline.tts_processor import build_tts
-from pipeline.llm_processor import OpenAILLMProcessor
+from pipeline.audio_level_logger import AudioLevelLogger
 from pipeline.audio_resampler import AudioResampler
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
+from pipecat.frames.frames import Frame, TranscriptionFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.task import PipelineTask, PipelineParams
 from pipecat.processors.audio.vad_processor import VADProcessor
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.processors.aggregators.llm_response import LLMFullResponseAggregator
+from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
+from pipecat.processors.aggregators.openai_llm_context import OpenAILLMContext
+from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transports.local.audio import LocalAudioTransport, LocalAudioTransportParams
 
 if TYPE_CHECKING:
     from session_manager import BotSession
 
 logger = logging.getLogger(__name__)
+
+MIN_TRANSCRIPT_LENGTH = 3  # Ignore very short fragments (often artifacts)
+
+
+class TranscriptLogger(FrameProcessor):
+    """Fires the on_heard callback when a valid transcription arrives."""
+
+    def __init__(self, callback, **kwargs):
+        super().__init__(**kwargs)
+        self._callback = callback
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+        if isinstance(frame, TranscriptionFrame):
+            text = frame.text.strip()
+            if text and len(text) >= MIN_TRANSCRIPT_LENGTH:
+                participant = getattr(frame, "user_id", "participant")
+                logger.info("[Heard] %s: %s", participant, text)
+                self._callback(participant, text)
+        await self.push_frame(frame, direction)
 
 
 async def run_bot_session(session: "BotSession") -> None:
@@ -98,6 +129,7 @@ async def run_bot_session(session: "BotSession") -> None:
 
             session.update_status("in_meeting")
             session.joined_at = datetime.now(timezone.utc)
+            session.last_audio_at = asyncio.get_event_loop().time()
             logger.info("Session %s is now in the meeting", session.session_id)
 
             # ------------------------------------------------------------------
@@ -137,15 +169,15 @@ async def run_bot_session(session: "BotSession") -> None:
                 audio_in_enabled=True,
                 audio_out_enabled=True,
                 audio_in_sample_rate=16000,   # Deepgram needs 16kHz
-                audio_out_sample_rate=48000,   # Match BlackHole native rate (no PortAudio resampling)
+                audio_out_sample_rate=48000,   # Match BlackHole native rate
                 audio_in_channels=1,
-                audio_out_channels=1,
+                audio_out_channels=2,          # Stereo — resampler duplicates mono to both channels
                 input_device_index=bh["input_index"],
                 output_device_index=bh["output_index"],
             ))
 
             # ------------------------------------------------------------------
-            # 7. Assemble Pipecat pipeline
+            # 7. Assemble Pipecat pipeline (streaming LLM→TTS)
             # ------------------------------------------------------------------
             vad = VADProcessor(
                 vad_analyzer=SileroVADAnalyzer(
@@ -162,13 +194,35 @@ async def run_bot_session(session: "BotSession") -> None:
                 language=settings.deepgram_language,
                 endpointing=settings.deepgram_endpointing,
             )
-            llm = OpenAILLMProcessor(
+
+            # Streaming LLM — emits LLMTextFrame per token, TTS synthesizes
+            # per-sentence as tokens arrive (no more 1-3s wait for full response)
+            llm = OpenAILLMService(
                 api_key=settings.openai_api_key,
-                system_prompt=system_prompt,
                 model=settings.openai_model,
-                on_transcript_in=on_heard,
-                on_transcript_out=on_spoken,
+                settings=OpenAILLMService.Settings(
+                    max_completion_tokens=256,
+                ),
             )
+
+            # Context management — handles conversation history automatically
+            llm_context = OpenAILLMContext(
+                messages=[{"role": "system", "content": system_prompt}],
+            )
+            llm_context.set_llm_adapter(llm.get_llm_adapter())
+            context_aggregator = LLMContextAggregatorPair(llm_context)
+
+            # Transcript logging
+            transcript_logger = TranscriptLogger(callback=on_heard)
+
+            # Capture full LLM responses for the on_spoken transcript callback
+            response_aggregator = LLMFullResponseAggregator()
+
+            @response_aggregator.event_handler("on_completion")
+            async def _on_llm_completion(aggregator, completion: str, completed: bool):
+                if completed and completion.strip():
+                    logger.info("[Bot] %s", completion.strip())
+                    on_spoken(completion.strip())
 
             # TTS — provider-aware (ElevenLabs or Cartesia)
             if settings.tts_provider == "elevenlabs":
@@ -186,16 +240,33 @@ async def run_bot_session(session: "BotSession") -> None:
                 voice_id=tts_voice_id,
                 model=tts_model,
                 sample_rate=24000,
+                stability=settings.elevenlabs_stability,
+                similarity_boost=settings.elevenlabs_similarity_boost,
+                style=settings.elevenlabs_style,
+                use_speaker_boost=settings.elevenlabs_use_speaker_boost,
             )
 
-            # Resample TTS output (24kHz) to BlackHole native rate (48kHz)
-            # using high-quality polyphase FIR filter instead of PortAudio's
-            # low-quality linear interpolation
-            resampler = AudioResampler(target_rate=48000)
+            # Resample TTS output (24kHz→48kHz) and convert mono→stereo.
+            # Pipecat's SOXR resampler handles sample rate but NOT channel
+            # conversion, so we resample + stereo-ify here. Transport is set
+            # to audio_out_channels=2 to match.
+            resampler = AudioResampler(target_rate=48000, output_channels=2)
 
-            pipeline = Pipeline(
-                [transport.input(), vad, stt, llm, tts, resampler, transport.output()],
-            )
+            pipeline = Pipeline([
+                transport.input(),
+                AudioLevelLogger("INPUT"),
+                vad,
+                stt,
+                transcript_logger,
+                context_aggregator.user(),
+                llm,
+                response_aggregator,
+                tts,
+                AudioLevelLogger("TTS_OUT"),
+                resampler,
+                transport.output(),
+                context_aggregator.assistant(),
+            ])
 
             # allow_interruptions=False mutes STT while TTS plays, preventing
             # the bot from hearing and re-processing its own speech output

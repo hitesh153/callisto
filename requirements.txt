@@ -18,7 +18,7 @@ numpy>=1.26.0
 # - silero: Silero VAD (local, free)
 # - deepgram: Deepgram STT SDK
 # - Cartesia TTS is built into pipecat core (no separate extra needed)
-pipecat-ai[silero,deepgram]==0.0.108
+pipecat-ai[silero,deepgram,elevenlabs]==0.0.108
 
 # LLM (used directly, not via pipecat)
 openai>=1.74.0

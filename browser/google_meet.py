@@ -53,12 +53,40 @@ class GoogleMeetDriver:
                     const audioConstraints = typeof constraints.audio === 'object' ? constraints.audio : {};
                     constraints.audio = {
                         ...audioConstraints,
+                        // Standard WebRTC constraints
                         autoGainControl: false,
                         noiseSuppression: false,
                         echoCancellation: false,
+                        // Legacy Chrome-specific constraints (still checked by APM)
+                        googEchoCancellation: false,
+                        googAutoGainControl: false,
+                        googAutoGainControl2: false,
+                        googNoiseSuppression: false,
+                        googHighpassFilter: false,
+                        googTypingNoiseDetection: false,
                     };
                 }
-                return origGetUserMedia(constraints);
+                const stream = await origGetUserMedia(constraints);
+                // Mark audio tracks as "music" content — W3C spec says this
+                // defaults AGC, noise suppression, and echo cancellation to false
+                stream.getAudioTracks().forEach(track => {
+                    if ('contentHint' in track) {
+                        track.contentHint = 'music';
+                        console.log('[Callisto] Set audio track contentHint = music');
+                    }
+                });
+                return stream;
+            };
+
+            // === 1b. Prevent Meet from re-enabling processing via applyConstraints ===
+            const origApply = MediaStreamTrack.prototype.applyConstraints;
+            MediaStreamTrack.prototype.applyConstraints = function(constraints) {
+                if (this.kind === 'audio' && constraints) {
+                    constraints.echoCancellation = false;
+                    constraints.noiseSuppression = false;
+                    constraints.autoGainControl = false;
+                }
+                return origApply.call(this, constraints);
             };
 
             // === 2. Force high Opus bitrate via RTCPeerConnection override ===
@@ -125,6 +153,10 @@ class GoogleMeetDriver:
             // Override addTrack to set maxBitrate on audio senders
             const origAddTrack = OrigRTCPC.prototype.addTrack;
             OrigRTCPC.prototype.addTrack = function(track, ...streams) {
+                // Ensure contentHint stays set when track is added to peer connection
+                if (track.kind === 'audio' && 'contentHint' in track) {
+                    track.contentHint = 'music';
+                }
                 const sender = origAddTrack.call(this, track, ...streams);
                 if (track.kind === 'audio') {
                     // Retry setting params (needs a moment after addTrack)
@@ -150,7 +182,7 @@ class GoogleMeetDriver:
                 return sender;
             };
 
-            console.log('[Callisto] Audio quality overrides installed (getUserMedia + WebRTC Opus bitrate)');
+            console.log('[Callisto] Audio quality overrides installed (getUserMedia + contentHint=music + applyConstraints guard + WebRTC Opus bitrate)');
         """)
         logger.info("Injected audio + WebRTC quality overrides (pre-navigation)")
 
@@ -191,35 +223,6 @@ class GoogleMeetDriver:
         await self._wait_for_room(page)
 
         logger.info("Bot '%s' successfully joined the meeting", bot_name)
-
-    async def _disable_audio_processing(self, page: Page) -> None:
-        """Inject JS to disable WebRTC audio processing that degrades TTS quality.
-
-        Google Meet applies noise cancellation, AGC, and echo cancellation
-        which treat synthetic TTS voice as noise, making it sound muffled.
-        This overrides getUserMedia to force these off for future audio streams.
-        """
-        try:
-            await page.evaluate("""() => {
-                // Override getUserMedia to disable all audio processing
-                const origGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-                navigator.mediaDevices.getUserMedia = async (constraints) => {
-                    if (constraints && constraints.audio) {
-                        const audioConstraints = typeof constraints.audio === 'object' ? constraints.audio : {};
-                        constraints.audio = {
-                            ...audioConstraints,
-                            autoGainControl: false,
-                            noiseSuppression: false,
-                            echoCancellation: false,
-                        };
-                    }
-                    return origGetUserMedia(constraints);
-                };
-                console.log('[Callisto] Audio processing disabled (AGC, noise suppression, echo cancellation)');
-            }""")
-            logger.info("Disabled Chrome audio processing (AGC, noise suppression, echo cancellation)")
-        except Exception as e:
-            logger.warning("Failed to disable audio processing: %s", e)
 
     async def _check_rejection(self, page: Page) -> None:
         """Raise a clean error if Meet is showing a rejection/blocked screen."""
@@ -277,7 +280,7 @@ class GoogleMeetDriver:
             try:
                 el = await page.wait_for_selector(selector, timeout=3000)
                 if el:
-                    await el.triple_click()
+                    await el.click(click_count=3)
                     await self._human_delay(50, 120)
                     await el.type(name, delay=random.randint(40, 90))
                     logger.info("Display name set to '%s'", name)

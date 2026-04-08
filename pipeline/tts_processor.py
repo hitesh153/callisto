@@ -16,12 +16,16 @@ def build_tts(
     voice_id: str = "",
     model: str = "",
     sample_rate: int = 24000,
+    stability: float = 0.7,
+    similarity_boost: float = 0.8,
+    style: float = 0.0,
+    use_speaker_boost: bool = True,
 ):
     """
     Return a configured TTS service for the Pipecat pipeline.
 
     Providers:
-      - elevenlabs: ElevenLabs Flash v2.5 (~75ms TTFB, high quality)
+      - elevenlabs: ElevenLabs Turbo v2.5 (~100ms TTFB, high quality)
       - cartesia:   Cartesia Sonic-2 (~80ms TTFB, fallback)
     """
     if provider == "elevenlabs":
@@ -30,9 +34,11 @@ def build_tts(
         logger.info("TTS: ElevenLabs (model=%s, voice=%s, rate=%d)", model, voice_id, sample_rate)
         settings = ElevenLabsTTSService.Settings(
             voice=voice_id,
-            model=model or "eleven_flash_v2_5",
-            stability=0.5,
-            similarity_boost=0.75,
+            model=model or "eleven_turbo_v2_5",
+            stability=stability,
+            similarity_boost=similarity_boost,
+            style=style,
+            use_speaker_boost=use_speaker_boost,
         )
         return ElevenLabsTTSService(
             api_key=api_key,

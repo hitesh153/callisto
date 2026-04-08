@@ -30,7 +30,11 @@ class Settings(BaseSettings):
     # === TTS: ElevenLabs (primary) ===
     elevenlabs_api_key: str = ""
     elevenlabs_voice_id: str = "21m00Tcm4TlvDq8ikWAM"  # Rachel
-    elevenlabs_model: str = "eleven_flash_v2_5"
+    elevenlabs_model: str = "eleven_turbo_v2_5"
+    elevenlabs_stability: float = 0.7
+    elevenlabs_similarity_boost: float = 0.8
+    elevenlabs_style: float = 0.0
+    elevenlabs_use_speaker_boost: bool = True
 
     # === TTS: Cartesia (fallback) ===
     cartesia_api_key: str = ""
