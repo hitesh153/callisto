@@ -1,17 +1,16 @@
 """
 Callisto — Audio Resampler
-Resamples TTS audio from source rate (e.g. 24kHz) to BlackHole's native 48kHz
-using scipy's high-quality polyphase FIR filter, then converts mono→stereo.
+Converts TTS mono output to stereo for BlackHole, with optional sample rate
+conversion using scipy's polyphase FIR filter.
 
 Why this exists:
   1. Pipecat's SOXR resampler handles sample-rate conversion but does NOT
-     convert channel counts. TTS outputs mono but BlackHole 2ch is a stereo
+     convert channel counts. TTS outputs mono but BlackHole 16ch is a stereo
      device. Writing mono to a stereo device via PortAudio causes CoreAudio
      to put audio on the left channel only, resulting in feeble/distorted sound.
-  2. We resample here so frame.sample_rate already matches the transport's
-     audio_out_sample_rate (48kHz), preventing Pipecat's SOXR from triggering
-     a second resample pass.
-  3. No normalization — TTS providers already output properly leveled audio.
+  2. If TTS sample rate matches BlackHole (both 48kHz), no resampling occurs —
+     only mono→stereo duplication. If rates differ, scipy's resample_poly
+     handles the conversion with clipping detection.
 """
 from __future__ import annotations
 
@@ -57,6 +56,14 @@ class AudioResampler(FrameProcessor):
             up = self._target_rate // divisor
             down = source_rate // divisor
             resampled = resample_poly(samples.astype(np.float64), up, down)
+            # Detect clipping before we truncate — this causes audible distortion
+            peak = np.max(np.abs(resampled))
+            if peak > 32767:
+                logger.warning(
+                    "Audio CLIPPING detected: peak=%.0f (%.1f dB over). "
+                    "Resampling %d→%d Hz caused overshoot — TTS output may be too hot.",
+                    peak, 20 * np.log10(peak / 32767), source_rate, self._target_rate,
+                )
             samples = np.clip(resampled, -32768, 32767).astype(np.int16)
 
         # Convert mono → stereo by duplicating to both channels

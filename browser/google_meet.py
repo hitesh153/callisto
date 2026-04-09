@@ -98,10 +98,12 @@ class GoogleMeetDriver:
                 if (!sdp) return sdp;
                 // Find Opus fmtp line and add maxaveragebitrate
                 // Typical: a=fmtp:111 minptime=10;useinbandfec=1
+                let matched = false;
                 sdp = sdp.replace(
                     /a=fmtp:(\\d+) (.+)/g,
                     (match, pt, params) => {
                         if (params.includes('minptime')) {
+                            matched = true;
                             // This is the Opus fmtp line
                             if (!params.includes('maxaveragebitrate')) {
                                 params += ';maxaveragebitrate=128000';
@@ -113,6 +115,9 @@ class GoogleMeetDriver:
                         return 'a=fmtp:' + pt + ' ' + params;
                     }
                 );
+                if (!matched) {
+                    console.warn('[Callisto] WARNING: Opus fmtp line NOT found in SDP — bitrate boost FAILED. Audio will use Chrome default (~20kbps). SDP snippet:', sdp.substring(0, 500));
+                }
                 return sdp;
             }
 
@@ -173,9 +178,10 @@ class GoogleMeetDriver:
                                 console.log('[Callisto] Audio sender maxBitrate set to 128kbps');
                                 return;
                             } catch (e) {
-                                console.log('[Callisto] Retry setting audio bitrate...', e.message);
+                                console.log('[Callisto] Retry setting audio bitrate (attempt ' + (attempt+1) + '/5):', e.message);
                             }
                         }
+                        console.error('[Callisto] FAILED to set audio sender maxBitrate after 5 attempts — output audio will use Chrome default bitrate');
                     };
                     setSenderBitrate();
                 }

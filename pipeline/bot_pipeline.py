@@ -239,17 +239,17 @@ async def run_bot_session(session: "BotSession") -> None:
                 api_key=tts_api_key,
                 voice_id=tts_voice_id,
                 model=tts_model,
-                sample_rate=24000,
+                sample_rate=48000,
                 stability=settings.elevenlabs_stability,
                 similarity_boost=settings.elevenlabs_similarity_boost,
                 style=settings.elevenlabs_style,
                 use_speaker_boost=settings.elevenlabs_use_speaker_boost,
             )
 
-            # Resample TTS output (24kHz→48kHz) and convert mono→stereo.
-            # Pipecat's SOXR resampler handles sample rate but NOT channel
-            # conversion, so we resample + stereo-ify here. Transport is set
-            # to audio_out_channels=2 to match.
+            # Convert mono→stereo for BlackHole output. TTS now outputs at
+            # 48kHz (matching BlackHole's native rate), so no sample rate
+            # conversion needed — only channel duplication. Pipecat's SOXR
+            # resampler handles sample rate but NOT channel conversion.
             resampler = AudioResampler(target_rate=48000, output_channels=2)
 
             pipeline = Pipeline([
@@ -264,6 +264,7 @@ async def run_bot_session(session: "BotSession") -> None:
                 tts,
                 AudioLevelLogger("TTS_OUT"),
                 resampler,
+                AudioLevelLogger("TO_BLACKHOLE"),
                 transport.output(),
                 context_aggregator.assistant(),
             ])
