@@ -1,9 +1,13 @@
 """
 Callisto — Configuration
 All settings read from .env file via pydantic-settings.
+Platform-aware defaults for macOS and Linux.
 """
+import platform
 from functools import lru_cache
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_IS_MAC = platform.system() == "Darwin"
 
 
 class Settings(BaseSettings):
@@ -54,9 +58,16 @@ class Settings(BaseSettings):
         "If you don't understand something, ask a short clarifying question."
     )
 
-    # === Audio (macOS BlackHole — dual devices) ===
-    blackhole_input_device_name: str = "BlackHole 2ch"   # Chrome meeting audio → Python
-    blackhole_output_device_name: str = "BlackHole 16ch"  # Python TTS → Chrome mic
+    # === Audio (virtual audio devices — platform-aware) ===
+    # macOS: BlackHole 2ch / BlackHole 16ch
+    # Linux: PulseAudio null sinks (Callisto_Input / Callisto_Output)
+    # These names are matched case-insensitively against PyAudio device names.
+    blackhole_input_device_name: str = (
+        "BlackHole 2ch" if _IS_MAC else "Callisto_Input"
+    )
+    blackhole_output_device_name: str = (
+        "BlackHole 16ch" if _IS_MAC else "Callisto_Output"
+    )
 
     # === VAD tuning ===
     vad_stop_secs: float = 0.8  # seconds of silence before utterance ends
@@ -64,6 +75,8 @@ class Settings(BaseSettings):
     # === Browser ===
     chrome_executable_path: str = (
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        if _IS_MAC
+        else "/usr/bin/google-chrome"
     )
     chrome_profile_dir: str = "./chrome_profile"
 

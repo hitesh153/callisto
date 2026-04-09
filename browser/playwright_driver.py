@@ -2,10 +2,14 @@
 Callisto — Playwright Driver
 Launches a real Chrome instance with a persistent profile and stealth patches
 to avoid bot detection on Google Meet.
+Platform-aware: supports macOS (SwitchAudioSource) and Linux (pactl).
 """
 from __future__ import annotations
 
 import logging
+import os
+import platform
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -19,10 +23,13 @@ from playwright_stealth import Stealth
 
 logger = logging.getLogger(__name__)
 
+IS_MAC = platform.system() == "Darwin"
+IS_LINUX = platform.system() == "Linux"
+
 # Chrome flags that suppress automation fingerprints and auto-grant permissions
 CHROME_ARGS = [
     "--disable-blink-features=AutomationControlled",
-    "--profile-directory=Profile 1",
+    "--profile-directory=Default",
     "--no-first-run",
     "--no-default-browser-check",
     "--no-sandbox",
@@ -41,6 +48,14 @@ CHROME_ARGS = [
     # Disable hardware-level noise suppression globally
     "--enable-blink-features=DisableHardwareNoiseSuppression",
 ]
+
+# Linux VMs have no GPU — add flags to prevent GPU process crashes
+if IS_LINUX:
+    CHROME_ARGS.extend([
+        "--disable-gpu",
+        "--disable-software-rasterizer",
+        "--disable-dev-shm-usage",
+    ])
 
 
 async def launch_browser(
@@ -61,10 +76,15 @@ async def launch_browser(
     logger.info("Launching Chrome from: %s", chrome_path)
     logger.info("Using profile:         %s", profile_path)
 
+    # On Linux without a display, run under Xvfb (virtual framebuffer)
+    headless_mode = False
+    if IS_LINUX and not os.environ.get("DISPLAY"):
+        logger.warning("No DISPLAY set — Chrome needs Xvfb on Linux. Set DISPLAY=:99")
+
     context: BrowserContext = await playwright.chromium.launch_persistent_context(
         user_data_dir=str(profile_path),
         executable_path=chrome_path,
-        headless=False,          # Must be non-headless for Google Meet WebRTC
+        headless=headless_mode,   # Must be non-headless for Google Meet WebRTC
         args=CHROME_ARGS,
         ignore_default_args=["--enable-automation"],
         permissions=["microphone", "camera", "notifications"],
@@ -75,8 +95,15 @@ async def launch_browser(
     # Apply stealth patches to all pages in this context
     await Stealth().apply_stealth_async(context)
 
-    # Bring Chrome to the foreground so it's visible
-    subprocess.run(["osascript", "-e", 'tell application "Google Chrome" to activate'], timeout=3)
+    # Bring Chrome to the foreground (macOS only — not needed on Linux/headless)
+    if IS_MAC:
+        try:
+            subprocess.run(
+                ["osascript", "-e", 'tell application "Google Chrome" to activate'],
+                timeout=3,
+            )
+        except Exception:
+            pass
 
     logger.info("Browser launched successfully")
     return context
@@ -92,40 +119,71 @@ async def close_browser(context: BrowserContext) -> None:
 
 
 # ---------------------------------------------------------------------------
-# System audio device switching (macOS only)
+# System audio device switching (platform-aware)
 # ---------------------------------------------------------------------------
+
+def _find_switchaudio() -> str:
+    """Locate SwitchAudioSource on macOS."""
+    for path in ["/opt/homebrew/bin/SwitchAudioSource", "/usr/local/bin/SwitchAudioSource"]:
+        if os.path.exists(path):
+            return path
+    found = shutil.which("SwitchAudioSource")
+    return found or "SwitchAudioSource"
+
 
 def get_current_audio_output() -> str:
     """Return the current system default audio output device name."""
     try:
-        result = subprocess.run(
-            ["/opt/homebrew/bin/SwitchAudioSource", "-c", "-t", "output"],
-            capture_output=True, text=True, timeout=5,
-        )
-        return result.stdout.strip()
+        if IS_MAC:
+            result = subprocess.run(
+                [_find_switchaudio(), "-c", "-t", "output"],
+                capture_output=True, text=True, timeout=5,
+            )
+            return result.stdout.strip()
+        elif IS_LINUX:
+            result = subprocess.run(
+                ["pactl", "get-default-sink"],
+                capture_output=True, text=True, timeout=5,
+            )
+            return result.stdout.strip()
     except Exception:
-        return ""
+        pass
+    return ""
 
 
 def get_current_audio_input() -> str:
     """Return the current system default audio input device name."""
     try:
-        result = subprocess.run(
-            ["/opt/homebrew/bin/SwitchAudioSource", "-c", "-t", "input"],
-            capture_output=True, text=True, timeout=5,
-        )
-        return result.stdout.strip()
+        if IS_MAC:
+            result = subprocess.run(
+                [_find_switchaudio(), "-c", "-t", "input"],
+                capture_output=True, text=True, timeout=5,
+            )
+            return result.stdout.strip()
+        elif IS_LINUX:
+            result = subprocess.run(
+                ["pactl", "get-default-source"],
+                capture_output=True, text=True, timeout=5,
+            )
+            return result.stdout.strip()
     except Exception:
-        return ""
+        pass
+    return ""
 
 
 def set_audio_output(device_name: str) -> None:
-    """Set the system default audio output device (requires switchaudio-osx)."""
+    """Set the system default audio output device."""
     try:
-        subprocess.run(
-            ["/opt/homebrew/bin/SwitchAudioSource", "-s", device_name, "-t", "output"],
-            check=True, timeout=5,
-        )
+        if IS_MAC:
+            subprocess.run(
+                [_find_switchaudio(), "-s", device_name, "-t", "output"],
+                check=True, timeout=5,
+            )
+        elif IS_LINUX:
+            subprocess.run(
+                ["pactl", "set-default-sink", device_name],
+                check=True, timeout=5,
+            )
         logger.info("System audio output → %s", device_name)
     except Exception as e:
         logger.error("Failed to switch audio output: %s", e)
@@ -134,10 +192,16 @@ def set_audio_output(device_name: str) -> None:
 def set_audio_input(device_name: str) -> None:
     """Set the system default audio input device."""
     try:
-        subprocess.run(
-            ["/opt/homebrew/bin/SwitchAudioSource", "-s", device_name, "-t", "input"],
-            check=True, timeout=5,
-        )
+        if IS_MAC:
+            subprocess.run(
+                [_find_switchaudio(), "-s", device_name, "-t", "input"],
+                check=True, timeout=5,
+            )
+        elif IS_LINUX:
+            subprocess.run(
+                ["pactl", "set-default-source", device_name],
+                check=True, timeout=5,
+            )
         logger.info("System audio input → %s", device_name)
     except Exception as e:
         logger.error("Failed to switch audio input: %s", e)

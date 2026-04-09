@@ -8,7 +8,12 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 from playwright_stealth import Stealth
 
-CHROME_PATH = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+import platform
+CHROME_PATH = (
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    if platform.system() == "Darwin"
+    else "/usr/bin/google-chrome"
+)
 PROFILE_DIR = str(Path(__file__).resolve().parent.parent / "chrome_profile")
 
 CHROME_ARGS = [
