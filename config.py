@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     deepgram_endpointing: int = 200  # ms of silence to finalize utterance
 
     # === TTS Provider ===
-    tts_provider: str = "elevenlabs"  # "elevenlabs" or "cartesia"
+    tts_provider: str = "elevenlabs"  # "elevenlabs", "cartesia", or "deepgram"
 
     # === TTS: ElevenLabs (primary) ===
     elevenlabs_api_key: str = ""
@@ -35,6 +35,10 @@ class Settings(BaseSettings):
     elevenlabs_similarity_boost: float = 0.8
     elevenlabs_style: float = 0.0
     elevenlabs_use_speaker_boost: bool = True
+
+    # === TTS: Deepgram Aura (native 48kHz, single-vendor with STT) ===
+    deepgram_tts_voice: str = "aura-asteria-en"
+    deepgram_tts_model: str = "aura-2"
 
     # === TTS: Cartesia (fallback) ===
     cartesia_api_key: str = ""

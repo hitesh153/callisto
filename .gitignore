@@ -7,3 +7,4 @@ chrome_profile/
 !chrome_profile/.gitkeep
 .DS_Store
 *.log
+.claude/settings.local.json

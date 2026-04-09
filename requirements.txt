@@ -13,6 +13,7 @@ playwright-stealth>=1.0.6
 # Audio I/O (system-level only, no local models)
 pyaudio>=0.2.14
 numpy>=1.26.0
+soxr>=0.3.0          # Stateful streaming resampler (VHQ) for TTS→BlackHole conversion
 
 # Voice pipeline
 # - silero: Silero VAD (local, free)

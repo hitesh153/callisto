@@ -262,6 +262,7 @@ class GoogleMeetDriver:
             "text=Join now",
             "text=Ask to join",
             "text=Ready to join",
+            "text=Switch here",
             "input[placeholder*='name' i]",
         ]
         for sel in selectors:
@@ -337,12 +338,14 @@ class GoogleMeetDriver:
             # Text-based first — most reliable across Meet UI updates
             "button:has-text('Join now')",
             "button:has-text('Ask to join')",
+            "button:has-text('Switch here')",
             "button:has-text('Join')",
             # Attribute-based fallbacks
             "button[jsname='Qx7uuf']",
             "button[jsname='CQylAd']",
             "button[aria-label='Join now']",
             "button[aria-label='Ask to join']",
+            "button[aria-label='Switch here']",
         ]
         for sel in join_selectors:
             try:

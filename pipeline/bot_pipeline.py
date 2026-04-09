@@ -224,32 +224,40 @@ async def run_bot_session(session: "BotSession") -> None:
                     logger.info("[Bot] %s", completion.strip())
                     on_spoken(completion.strip())
 
-            # TTS — provider-aware (ElevenLabs or Cartesia)
+            # TTS — provider-aware (ElevenLabs, Cartesia, or Deepgram)
             if settings.tts_provider == "elevenlabs":
                 tts_api_key = settings.elevenlabs_api_key
                 tts_voice_id = settings.elevenlabs_voice_id
                 tts_model = settings.elevenlabs_model
+            elif settings.tts_provider == "deepgram":
+                tts_api_key = settings.deepgram_api_key
+                tts_voice_id = settings.deepgram_tts_voice
+                tts_model = settings.deepgram_tts_model
             else:
                 tts_api_key = settings.cartesia_api_key
                 tts_voice_id = settings.cartesia_voice_id
                 tts_model = settings.cartesia_model
+
+            # Deepgram/Cartesia support native 48kHz → no resampling needed.
+            # ElevenLabs max is 24kHz (Starter) → requires resampling to 48kHz.
+            tts_sample_rate = 48000 if settings.tts_provider in ("deepgram", "cartesia") else 24000
 
             tts = build_tts(
                 provider=settings.tts_provider,
                 api_key=tts_api_key,
                 voice_id=tts_voice_id,
                 model=tts_model,
-                sample_rate=48000,
+                sample_rate=tts_sample_rate,
                 stability=settings.elevenlabs_stability,
                 similarity_boost=settings.elevenlabs_similarity_boost,
                 style=settings.elevenlabs_style,
                 use_speaker_boost=settings.elevenlabs_use_speaker_boost,
             )
 
-            # Convert mono→stereo for BlackHole output. TTS now outputs at
-            # 48kHz (matching BlackHole's native rate), so no sample rate
-            # conversion needed — only channel duplication. Pipecat's SOXR
-            # resampler handles sample rate but NOT channel conversion.
+            # Convert TTS mono → BlackHole stereo. If TTS outputs at 48kHz
+            # (Deepgram/Cartesia), only mono→stereo duplication occurs — no
+            # sample rate conversion. For ElevenLabs (24kHz), the soxr streaming
+            # resampler handles 24kHz→48kHz with maintained state across chunks.
             resampler = AudioResampler(target_rate=48000, output_channels=2)
 
             pipeline = Pipeline([

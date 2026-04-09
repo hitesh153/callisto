@@ -1,5 +1,5 @@
 """
-Callisto — TTS Processor (ElevenLabs / Cartesia)
+Callisto — TTS Processor (ElevenLabs / Cartesia / Deepgram)
 Provider-aware factory that returns a configured TTS service
 ready to drop into a Pipecat pipeline.
 """
@@ -27,6 +27,7 @@ def build_tts(
     Providers:
       - elevenlabs: ElevenLabs Turbo v2.5 (~100ms TTFB, high quality)
       - cartesia:   Cartesia Sonic-2 (~80ms TTFB, fallback)
+      - deepgram:   Deepgram Aura (~90ms TTFB, native 48kHz, single-vendor with STT)
     """
     if provider == "elevenlabs":
         from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
@@ -44,6 +45,17 @@ def build_tts(
             api_key=api_key,
             sample_rate=sample_rate,
             settings=settings,
+        )
+    elif provider == "deepgram":
+        from pipecat.services.deepgram.tts import DeepgramTTSService
+
+        logger.info("TTS: Deepgram Aura (model=%s, voice=%s, rate=%d)", model, voice_id, sample_rate)
+        return DeepgramTTSService(
+            api_key=api_key,
+            voice=voice_id or "aura-asteria-en",
+            model=model or "aura-2",
+            sample_rate=sample_rate,
+            encoding="linear16",
         )
     else:
         from pipecat.services.cartesia.tts import CartesiaTTSService
