@@ -9,10 +9,10 @@ Google Meet (Chrome)
   |
   |-- Audio OUT --> BlackHole 2ch --> Pipecat Pipeline --> Deepgram STT --> OpenAI LLM
   |                                                                            |
-  |-- Mic IN  <-- BlackHole 16ch <-- Pipecat Pipeline <-- ElevenLabs TTS <-----+
+  |-- Mic IN  <-- BlackHole 16ch <-- Pipecat Pipeline <-- TTS provider <-------+
 ```
 
-The bot joins a Google Meet call as a browser participant via Playwright, routes meeting audio through BlackHole virtual audio devices into a Pipecat voice pipeline, transcribes speech with Deepgram, generates responses with an LLM, synthesizes voice with ElevenLabs, and injects it back into the meeting.
+The bot joins a Google Meet call as a browser participant via Playwright, routes meeting audio through BlackHole virtual audio devices into a Pipecat voice pipeline, transcribes speech with Deepgram, generates responses with an LLM, synthesizes voice with the selected TTS provider, and injects it back into the meeting.
 
 ## Prerequisites
 
@@ -27,7 +27,7 @@ The bot joins a Google Meet call as a browser participant via Playwright, routes
 |---------|---------|---------|
 | **OpenAI** | LLM (gpt-4o-mini) | https://platform.openai.com/api-keys |
 | **Deepgram** | Speech-to-Text (nova-2) | https://deepgram.com ($200 free credit) |
-| **ElevenLabs** | Text-to-Speech (turbo v2.5) | https://elevenlabs.io |
+| **ElevenLabs** *(optional)* | Text-to-Speech (turbo v2.5) | https://elevenlabs.io |
 | **Cartesia** *(optional fallback)* | Text-to-Speech (sonic-2) | https://cartesia.ai |
 
 ## Quick Start
@@ -60,10 +60,10 @@ The bot uses a persistent Chrome profile to stay signed into Google. You need to
 
 ```bash
 source .venv/bin/activate
-uvicorn main:app --host 127.0.0.1 --port 8765
+python scripts/setup_profile.py
 ```
 
-A Chrome window opens. Navigate to https://accounts.google.com, sign into the Google account that will join meetings, then stop the server (`Ctrl+C`). The session is saved in `chrome_profile/` and persists across restarts.
+A Chrome window opens. Sign into the Google account that will join meetings, then press Enter in the terminal. The session is saved in `chrome_profile/` and persists across restarts.
 
 ### 4. Verify audio devices
 
@@ -265,7 +265,7 @@ Create `.env` from `.env.example`. All settings are optional except API keys.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `TTS_PROVIDER` | `elevenlabs` | `elevenlabs` or `cartesia` |
+| `TTS_PROVIDER` | `deepgram` | `deepgram`, `elevenlabs`, or `cartesia` |
 | `ELEVENLABS_VOICE_ID` | `21m00Tcm4TlvDq8ikWAM` | ElevenLabs voice (Rachel) |
 | `ELEVENLABS_MODEL` | `eleven_turbo_v2_5` | ElevenLabs model |
 | `ELEVENLABS_STABILITY` | `0.7` | Voice stability (0.0-1.0) |
@@ -274,6 +274,8 @@ Create `.env` from `.env.example`. All settings are optional except API keys.
 | `ELEVENLABS_USE_SPEAKER_BOOST` | `True` | Speaker clarity boost |
 | `CARTESIA_VOICE_ID` | `829ccd10-...` | Cartesia voice ID |
 | `CARTESIA_MODEL` | `sonic-2` | Cartesia model |
+| `DEEPGRAM_TTS_VOICE` | `aura-asteria-en` | Deepgram Aura voice |
+| `DEEPGRAM_TTS_MODEL` | `aura-2` | Deepgram TTS model |
 
 ### Bot Persona
 
@@ -295,6 +297,16 @@ Create `.env` from `.env.example`. All settings are optional except API keys.
 |----------|---------|-------------|
 | `VAD_STOP_SECS` | `0.8` | Seconds of silence before utterance ends |
 
+### Conversation History
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ENABLE_CONTEXT_SUMMARIZATION` | `True` | Automatically summarize older conversation history |
+| `CONTEXT_SUMMARIZATION_MAX_TOKENS` | `12000` | Approximate context size that triggers summarization |
+| `CONTEXT_SUMMARIZATION_MAX_UNSUMMARIZED_MESSAGES` | `24` | New messages before summarization can trigger |
+| `CONTEXT_SUMMARY_TARGET_TOKENS` | `3000` | Token budget for generated summaries |
+| `CONTEXT_SUMMARY_KEEP_MESSAGES` | `8` | Recent messages kept verbatim after summarization |
+
 ### Browser
 
 | Variable | Default | Description |
@@ -308,6 +320,7 @@ Create `.env` from `.env.example`. All settings are optional except API keys.
 |----------|---------|-------------|
 | `FASTAPI_HOST` | `127.0.0.1` | Bind address |
 | `FASTAPI_PORT` | `8765` | API port |
+| `CORS_ALLOW_ORIGINS` | `http://127.0.0.1:8765,http://localhost:8765` | Comma-separated browser origins allowed to call the API |
 | `MAX_CONCURRENT_SESSIONS` | `1` | Max simultaneous bots (limited by audio routing) |
 | `SILENCE_TIMEOUT_SEC` | `300` | Auto-leave after N seconds of silence |
 
@@ -345,7 +358,7 @@ Deepgram STT (nova-2, streaming, 200ms endpointing)
 OpenAI LLM (streaming tokens, max 256 completion tokens)
   |
   v
-ElevenLabs TTS (48kHz mono, per-sentence synthesis)
+TTS provider (Deepgram/Cartesia 48kHz mono, ElevenLabs 24kHz mono)
   |
   v
 AudioResampler (mono --> stereo duplication for BlackHole)
@@ -381,6 +394,22 @@ The bot injects JavaScript before joining the meeting to maximize audio quality:
 3. **Boosts Opus bitrate to 128kbps** - Chrome defaults to ~20kbps for speech
 4. **Guards applyConstraints** - prevents Meet from re-enabling audio processing
 
+### Canvas Avatar Camera
+
+The bot also injects a lightweight browser-native avatar camera for Google Meet.
+When Meet asks Chrome for a video track, Callisto returns a `canvas.captureStream()`
+track instead of using a physical camera, OBS, or a native virtual-camera driver.
+The canvas defaults to 1280x720 at 20fps and draws a local idle/speaking avatar
+loop in the page, so the approach stays low-cost and avoids extra system video
+software on macOS.
+
+The avatar speaking state is approximate: the Pipecat TTS pipeline toggles the
+canvas between idle and speaking while TTS audio frames are flowing. This is a
+working presence cue, not phoneme-level lip sync. Future options such as paid
+realistic avatar APIs or local talking-head generators can be layered in later,
+but they are not required for v1 and should be evaluated separately for cost,
+latency, and CPU impact.
+
 ## Debugging
 
 ### Debug Audio Output
@@ -400,6 +429,8 @@ Writes to: `/tmp/callisto_debug_audio.wav` (48kHz stereo PCM)
 | `[Callisto] Boosted Opus bitrate in offer SDP` | WebRTC 128kbps override applied |
 | `[Callisto] WARNING: Opus fmtp line NOT found` | WebRTC override FAILED - audio at ~20kbps |
 | `[Callisto] FAILED to set audio sender maxBitrate` | Sender bitrate override failed |
+| `[Callisto Avatar] Supplying canvas video track to Meet` | Avatar canvas camera track was provided to Meet |
+| `[Callisto Avatar] speaking = true/false` | Avatar animation toggled with TTS activity |
 | `Audio CLIPPING detected: peak=...` | Resampler overflow causing distortion |
 | `[INPUT] peak_rms=...` | Meeting audio level (target: 5000-25000) |
 | `[TTS_OUT] peak_rms=...` | TTS output level (target: 10000-25000) |
@@ -449,8 +480,8 @@ SwitchAudioSource -s "MacBook Pro Microphone" -t input
 1. **macOS only** - BlackHole and SwitchAudioSource are macOS-specific
 2. **One session at a time** - System-wide audio switching prevents concurrent bots
 3. **System audio hijacked during session** - Other apps lose audio while bot is active
-4. **No conversation history trimming** - Context grows unboundedly in long meetings (>1 hour may hit token limits)
-5. **Chrome must run non-headless** - WebRTC audio requires a visible browser window
+4. **Chrome must run non-headless** - WebRTC audio/video requires a visible browser window
+5. **Avatar sync is approximate** - The canvas avatar switches idle/speaking with TTS activity, not exact lip-sync
 
 ## License
 
