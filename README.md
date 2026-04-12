@@ -486,3 +486,40 @@ SwitchAudioSource -s "MacBook Pro Microphone" -t input
 ## License
 
 Private / Internal
+
+## Self-Face Lip-Sync Feasibility Spike
+
+The current canvas avatar is the safe fallback. To test a more personal
+"clone myself" path on a lightweight machine, use the benchmark harness before
+integrating anything into the live Meet flow.
+
+Private assets live under `.local/avatar/` and are git-ignored:
+
+```text
+.local/avatar/
+  reference/input.mp4     # your private reference video, never commit this
+  test/tts-short.wav      # short TTS sample for benchmarking
+  cache/                  # backend preprocessing/cache files
+  generated/              # generated lip-synced clips
+```
+
+Record a short reference clip with stable lighting, a front-facing face, and a
+small resolution if possible. A wallpaper/fancy background is fine. Do not put
+personal face/video assets in `assets/` or any tracked directory.
+
+Example benchmark command using an external Wav2Lip-style backend you installed
+outside the app environment:
+
+```bash
+python scripts/benchmark_lipsync.py \
+  --reference .local/avatar/reference/input.mp4 \
+  --audio .local/avatar/test/tts-short.wav \
+  --output .local/avatar/generated/test.mp4 \
+  --backend-command 'python /path/to/Wav2Lip/inference.py --face {reference} --audio {audio} --outfile {output}'
+```
+
+The command prints JSON with the audio duration, generation time, and a decision
+band. Treat under ~5 seconds as promising, 5-15 seconds as optional/slow, and
+over 15 seconds as a signal to fall back to a lighter photo-puppet/viseme path.
+No third-party service should receive your face or bot audio unless explicitly
+approved later.
