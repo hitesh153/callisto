@@ -523,3 +523,34 @@ band. Treat under ~5 seconds as promising, 5-15 seconds as optional/slow, and
 over 15 seconds as a signal to fall back to a lighter photo-puppet/viseme path.
 No third-party service should receive your face or bot audio unless explicitly
 approved later.
+
+### Current Local Backend Decision: Static Reference Only
+
+A local OpenVINO Wav2Lip backend was tested privately under `.local/avatar/backend/`.
+The full moving-video path worked, but it was too slow for live use on this
+machine. Use the **static reference** mode only for the next prototype: it keeps
+your face from one reference frame and lip-syncs the mouth against short bot
+responses.
+
+Measured private benchmark results on the local machine:
+
+| Mode | Audio length | Generation time | Band | Notes |
+|------|--------------|-----------------|------|-------|
+| Moving reference video | 12.64s | 54.78s | red | Too slow for live bot replies |
+| Static reference frame | 12.64s | 24.46s | red | Better, still too slow for long replies |
+| Static low-res reference | 4.0s | 9.18s | yellow | Best local option; usable only as delayed/optional mode |
+
+Recommended benchmark command shape after the private backend is installed:
+
+```bash
+python scripts/benchmark_lipsync.py \
+  --reference .local/avatar/reference/input.mp4 \
+  --audio .local/avatar/test/tts-4s.wav \
+  --output .local/avatar/generated/ov-wav2lip-static-4s-rf4.mp4 \
+  --backend-command '.local/avatar/backend/venv/bin/python .local/avatar/backend/run_ov_wav2lip.py --reference {reference} --audio {audio} --output {output} --resize-factor 4 --face-det-batch-size 1 --wav2lip-batch-size 32 --static'
+```
+
+Do not integrate the moving-reference mode into the live bot. The next safe
+integration should be: generate a short static-reference clip with a timeout,
+play it in the existing canvas if ready, and otherwise keep the current generic
+canvas avatar fallback.
