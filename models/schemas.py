@@ -57,6 +57,7 @@ SessionStatusLiteral = Literal[
 class SessionStatus(BaseModel):
     session_id: str
     status: SessionStatusLiteral
+    is_muted: bool = False
     meeting_url: str
     persona_name: str
     joined_at: Optional[datetime] = None

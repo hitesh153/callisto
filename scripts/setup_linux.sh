@@ -110,6 +110,8 @@ echo "  Xvfb running on :99"
 echo "[5/7] Setting up Python virtual environment..."
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+APP_USER="${SUDO_USER:-$(logname 2>/dev/null || whoami)}"
+APP_UID="$(id -u "$APP_USER")"
 cd "$PROJECT_DIR"
 
 python3 -m venv .venv
@@ -134,10 +136,10 @@ Requires=xvfb.service
 
 [Service]
 Type=simple
-User=$(whoami)
+User=$APP_USER
 WorkingDirectory=$PROJECT_DIR
 Environment=DISPLAY=:99
-Environment=PULSE_SERVER=unix:/run/user/$(id -u)/pulse/native
+Environment=PULSE_SERVER=unix:/run/user/$APP_UID/pulse/native
 ExecStart=$PROJECT_DIR/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 8765
 Restart=on-failure
 RestartSec=5

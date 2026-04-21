@@ -10,13 +10,24 @@ import logging
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from fastapi import WebSocket
 
 from models.schemas import SessionStatus, SessionStatusLiteral, TranscriptEntry
 
+if TYPE_CHECKING:
+    from browser.google_meet import GoogleMeetDriver
+
 logger = logging.getLogger(__name__)
+
+
+class SessionControlError(RuntimeError):
+    """Base error for live browser/session control failures."""
+
+
+class SessionNotControllableError(SessionControlError):
+    """Raised when a session cannot accept live control commands."""
 
 
 @dataclass
@@ -32,10 +43,13 @@ class BotSession:
     status: SessionStatusLiteral = "joining"
     task: Optional[asyncio.Task] = field(default=None, repr=False)
     stop_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    control_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    meet_driver: Optional["GoogleMeetDriver"] = field(default=None, repr=False)
 
     joined_at: Optional[datetime] = None
     participant_count: Optional[int] = None
     last_audio_at: Optional[float] = None   # event loop time of last VAD activity
+    is_muted: bool = False
 
     transcript: list[TranscriptEntry] = field(default_factory=list)
     ws_clients: set[WebSocket] = field(default_factory=set, repr=False)
@@ -68,10 +82,54 @@ class BotSession:
         self.update_status("error")
         logger.error("Session %s error: %s", self.session_id, message)
 
+    async def attach_meet_driver(self, meet_driver: "GoogleMeetDriver") -> None:
+        async with self.control_lock:
+            self.meet_driver = meet_driver
+
+    async def clear_meet_driver(self) -> None:
+        async with self.control_lock:
+            self.meet_driver = None
+
+    async def refresh_mute_state(self) -> bool:
+        async with self.control_lock:
+            if not self.meet_driver:
+                raise SessionNotControllableError("Session is not yet controllable")
+            try:
+                self.is_muted = await self.meet_driver.get_microphone_muted_state()
+            except SessionControlError:
+                raise
+            except Exception as e:
+                raise SessionControlError(str(e)) from e
+            return self.is_muted
+
+    async def set_muted(self, muted: bool) -> SessionStatus:
+        async with self.control_lock:
+            if self.status in ("joining", "leaving", "ended", "error"):
+                raise SessionNotControllableError(
+                    f"Session '{self.session_id}' is not controllable while {self.status}"
+                )
+            if not self.meet_driver:
+                raise SessionNotControllableError(
+                    f"Session '{self.session_id}' is not yet controllable"
+                )
+
+            try:
+                if muted:
+                    self.is_muted = await self.meet_driver.mute_microphone()
+                else:
+                    self.is_muted = await self.meet_driver.unmute_microphone()
+            except SessionControlError:
+                raise
+            except Exception as e:
+                raise SessionControlError(str(e)) from e
+
+            return self.to_status()
+
     def to_status(self) -> SessionStatus:
         return SessionStatus(
             session_id=self.session_id,
             status=self.status,
+            is_muted=self.is_muted,
             meeting_url=self.meeting_url,
             persona_name=self.persona_name,
             joined_at=self.joined_at,
@@ -125,6 +183,12 @@ class SessionManager:
 
     async def get_session(self, session_id: str) -> Optional[BotSession]:
         return self._sessions.get(session_id)
+
+    async def set_session_muted(self, session_id: str, muted: bool) -> SessionStatus:
+        session = self._sessions.get(session_id)
+        if not session:
+            raise KeyError(session_id)
+        return await session.set_muted(muted)
 
     async def terminate_session(self, session_id: str) -> bool:
         session = self._sessions.get(session_id)

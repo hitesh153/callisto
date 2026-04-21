@@ -287,12 +287,13 @@
 </main>
 
 <script>
-  const API = 'http://127.0.0.1:8765';
-  const WS_API = 'ws://127.0.0.1:8765';
+  const API = window.location.origin;
+  const WS_API = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`;
 
   let sessions = {};         // session_id → { status, ws, ... }
   let activeSessionId = null;
   let pollInterval = null;
+  let mutePending = new Set();
 
   // ── Health check ──────────────────────────────────────────────────────────
 
@@ -348,6 +349,7 @@
       sessions[data.session_id] = {
         session_id: data.session_id,
         status: 'joining',
+        is_muted: false,
         meeting_url: url,
         persona_name: payload.persona_name,
         transcript: [],
@@ -373,6 +375,38 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session_id: sessionId }),
     });
+  }
+
+  async function setSessionMuted(sessionId, muted, e) {
+    e.stopPropagation();
+    if (mutePending.has(sessionId)) return;
+
+    mutePending.add(sessionId);
+    renderSessions();
+    if (activeSessionId === sessionId) renderTranscriptPanel(sessionId);
+
+    const action = muted ? 'mute' : 'unmute';
+    try {
+      const res = await fetch(`${API}/sessions/${sessionId}/${action}`, {
+        method: 'POST',
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || `Failed to ${action} session`);
+      }
+
+      sessions[sessionId] = {
+        ...sessions[sessionId],
+        ...data,
+      };
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      mutePending.delete(sessionId);
+      renderSessions();
+      if (activeSessionId === sessionId) renderTranscriptPanel(sessionId);
+    }
   }
 
   // ── Session selection ─────────────────────────────────────────────────────
@@ -452,6 +486,8 @@
       const isActive = id === activeSessionId;
       const badgeClass = `badge badge-${s.status || 'joining'}`;
       const canLeave = !['ended', 'error', 'leaving'].includes(s.status);
+      const canToggleMute = ['in_meeting', 'listening', 'speaking'].includes(s.status);
+      const muteLabel = s.is_muted ? 'Unmute' : 'Mute';
       const shortUrl = s.meeting_url ? s.meeting_url.replace('https://meet.google.com/', 'meet.google.com/') : '';
 
       return `
@@ -465,7 +501,10 @@
             <span class="participants">
               ${s.participant_count != null ? `👥 ${s.participant_count} participant${s.participant_count !== 1 ? 's' : ''}` : ''}
             </span>
-            ${canLeave ? `<button class="btn btn-danger" style="width:auto; padding:4px 10px; font-size:11px; margin-left:auto;" onclick="leaveSession('${id}', event)">Leave</button>` : ''}
+            <div style="display:flex; align-items:center; gap:6px; margin-left:auto;">
+              ${canToggleMute ? `<button class="btn ${s.is_muted ? 'btn-primary' : 'btn-danger'}" style="width:auto; padding:4px 10px; font-size:11px;" onclick="setSessionMuted('${id}', ${!s.is_muted}, event)" ${mutePending.has(id) ? 'disabled' : ''}>${mutePending.has(id) ? 'Working...' : muteLabel}</button>` : ''}
+              ${canLeave ? `<button class="btn btn-danger" style="width:auto; padding:4px 10px; font-size:11px;" onclick="leaveSession('${id}', event)">Leave</button>` : ''}
+            </div>
           </div>
         </div>
       `;
@@ -482,6 +521,7 @@
       <div class="transcript-header">
         <h2>${sess?.persona_name || 'Aria'}</h2>
         <span class="session-label">#${sessionId}</span>
+        ${sess?.is_muted ? '<span class="badge badge-leaving">Mic Muted</span>' : ''}
         ${sess?.status === 'in_meeting' || sess?.status === 'listening' || sess?.status === 'speaking'
           ? '<span class="badge badge-in_meeting" style="margin-left:auto;">● Live</span>'
           : ''}

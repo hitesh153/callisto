@@ -17,7 +17,7 @@ from models.schemas import (
     SessionStatus,
 )
 from pipeline.bot_pipeline import run_bot_session
-from session_manager import SessionManager
+from session_manager import SessionControlError, SessionManager, SessionNotControllableError
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -99,3 +99,43 @@ async def get_status(
 async def list_sessions(sm: SessionManager = Depends(get_session_manager)):
     """List all sessions (active, ended, errored)."""
     return sm.get_all_statuses()
+
+
+# ---------------------------------------------------------------------------
+# POST /sessions/{session_id}/mute
+# ---------------------------------------------------------------------------
+
+@router.post("/sessions/{session_id}/mute", response_model=SessionStatus)
+async def mute_session(
+    session_id: str,
+    sm: SessionManager = Depends(get_session_manager),
+):
+    """Mute the bot in the active Google Meet UI."""
+    try:
+        return await sm.set_session_muted(session_id, True)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    except SessionNotControllableError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except SessionControlError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ---------------------------------------------------------------------------
+# POST /sessions/{session_id}/unmute
+# ---------------------------------------------------------------------------
+
+@router.post("/sessions/{session_id}/unmute", response_model=SessionStatus)
+async def unmute_session(
+    session_id: str,
+    sm: SessionManager = Depends(get_session_manager),
+):
+    """Unmute the bot in the active Google Meet UI."""
+    try:
+        return await sm.set_session_muted(session_id, False)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    except SessionNotControllableError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    except SessionControlError as e:
+        raise HTTPException(status_code=500, detail=str(e))

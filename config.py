@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     # === VAD tuning ===
     vad_stop_secs: float = 0.8  # seconds of silence before utterance ends
 
+    # === Linux audio tuning ===
+    pulse_latency_msec: int = 60
+    audio_out_10ms_chunks: int = 8
+
     # === Browser ===
     chrome_executable_path: str = (
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"

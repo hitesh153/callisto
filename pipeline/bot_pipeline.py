@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import Awaitable, Callable, TYPE_CHECKING
 
 from playwright.async_api import async_playwright
 
@@ -43,7 +44,13 @@ from pipeline.audio_resampler import AudioResampler
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
-from pipecat.frames.frames import Frame, TranscriptionFrame
+from pipecat.frames.frames import (
+    Frame,
+    TTSAudioRawFrame,
+    TTSStartedFrame,
+    TTSStoppedFrame,
+    TranscriptionFrame,
+)
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.task import PipelineTask, PipelineParams
@@ -81,12 +88,120 @@ class TranscriptLogger(FrameProcessor):
         await self.push_frame(frame, direction)
 
 
+class AvatarSpeakingNotifier(FrameProcessor):
+    """Pass-through processor that mirrors TTS activity to the Meet avatar."""
+
+    def __init__(
+        self,
+        on_speaking_change: Callable[[bool], Awaitable[None]],
+        idle_delay_secs: float = 0.8,
+        max_buffer_delay_secs: float = 30.0,
+        **kwargs,
+    ):
+        super().__init__(**kwargs)
+        self._on_speaking_change = on_speaking_change
+        self._idle_delay_secs = idle_delay_secs
+        self._max_buffer_delay_secs = max_buffer_delay_secs
+        self._speaking = False
+        self._idle_task: asyncio.Task | None = None
+        self._speech_started_at: float | None = None
+        self._queued_audio_secs = 0.0
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+
+        if isinstance(frame, TTSStartedFrame):
+            self._start_speech_window()
+            self._set_speaking(True)
+        elif isinstance(frame, TTSAudioRawFrame):
+            if self._speech_started_at is None:
+                self._start_speech_window()
+            self._queued_audio_secs += self._frame_duration_secs(frame)
+            self._set_speaking(True)
+            self._schedule_idle_fallback()
+        elif isinstance(frame, TTSStoppedFrame):
+            self._schedule_idle_fallback()
+
+        await self.push_frame(frame, direction)
+
+    def _set_speaking(self, speaking: bool) -> None:
+        if self._speaking == speaking:
+            return
+        self._speaking = speaking
+        task = asyncio.create_task(self._notify_speaking_change(speaking))
+        task.add_done_callback(self._log_notify_error)
+
+    async def _notify_speaking_change(self, speaking: bool) -> None:
+        try:
+            await self._on_speaking_change(speaking)
+        except Exception as e:
+            logger.debug("Could not update avatar speaking state: %s", e)
+
+    @staticmethod
+    def _log_notify_error(task: asyncio.Task) -> None:
+        try:
+            task.result()
+        except Exception as e:
+            logger.debug("Avatar speaking notification task failed: %s", e)
+
+    def _start_speech_window(self) -> None:
+        self._cancel_idle_task()
+        self._speech_started_at = asyncio.get_running_loop().time()
+        self._queued_audio_secs = 0.0
+
+    def _schedule_idle_fallback(self) -> None:
+        self._cancel_idle_task()
+        self._idle_task = asyncio.create_task(self._idle_after_delay())
+
+    def _cancel_idle_task(self) -> None:
+        if self._idle_task and not self._idle_task.done():
+            self._idle_task.cancel()
+        self._idle_task = None
+
+    async def _idle_after_delay(self) -> None:
+        try:
+            await asyncio.sleep(self._remaining_playback_delay_secs())
+            self._set_speaking(False)
+            self._speech_started_at = None
+            self._queued_audio_secs = 0.0
+        except asyncio.CancelledError:
+            pass
+
+    def _remaining_playback_delay_secs(self) -> float:
+        if self._speech_started_at is None:
+            return self._idle_delay_secs
+
+        elapsed = asyncio.get_running_loop().time() - self._speech_started_at
+        buffered_remaining = max(0.0, self._queued_audio_secs - elapsed)
+        return min(
+            self._max_buffer_delay_secs,
+            max(self._idle_delay_secs, buffered_remaining + self._idle_delay_secs),
+        )
+
+    @staticmethod
+    def _frame_duration_secs(frame: TTSAudioRawFrame) -> float:
+        bytes_per_sample = 2  # PCM int16
+        channels = max(1, frame.num_channels)
+        sample_rate = max(1, frame.sample_rate)
+        return len(frame.audio) / (bytes_per_sample * channels * sample_rate)
+
+
 async def run_bot_session(session: "BotSession") -> None:
     settings = get_settings()
     prev_output = get_current_audio_output()
     prev_input = get_current_audio_input()
+    context = None
+    meet = None
+    meeting_cleanup_done = False
 
     try:
+        os.environ.setdefault("PULSE_LATENCY_MSEC", str(settings.pulse_latency_msec))
+        logger.info(
+            "Linux audio tuning: PULSE_LATENCY_MSEC=%s, audio_out_10ms_chunks=%d",
+            os.environ["PULSE_LATENCY_MSEC"],
+            settings.audio_out_10ms_chunks,
+        )
+
         # ------------------------------------------------------------------
         # 1. Locate BlackHole device indices (dual devices)
         # ------------------------------------------------------------------
@@ -127,9 +242,18 @@ async def run_bot_session(session: "BotSession") -> None:
                 await close_browser(context)
                 return
 
+            await session.attach_meet_driver(meet)
             session.update_status("in_meeting")
             session.joined_at = datetime.now(timezone.utc)
             session.last_audio_at = asyncio.get_event_loop().time()
+            try:
+                session.is_muted = await meet.get_microphone_muted_state()
+            except GoogleMeetError as e:
+                logger.warning(
+                    "Session %s: could not confirm initial mute state: %s",
+                    session.session_id,
+                    e,
+                )
             logger.info("Session %s is now in the meeting", session.session_id)
 
             # ------------------------------------------------------------------
@@ -172,6 +296,7 @@ async def run_bot_session(session: "BotSession") -> None:
                 audio_out_sample_rate=48000,   # Match BlackHole native rate
                 audio_in_channels=1,
                 audio_out_channels=2,          # Stereo — resampler duplicates mono to both channels
+                audio_out_10ms_chunks=settings.audio_out_10ms_chunks,
                 input_device_index=bh["input_index"],
                 output_device_index=bh["output_index"],
             ))
@@ -212,8 +337,14 @@ async def run_bot_session(session: "BotSession") -> None:
             llm_context.set_llm_adapter(llm.get_llm_adapter())
             context_aggregator = LLMContextAggregatorPair(llm_context)
 
+            async def on_avatar_speaking_change(speaking: bool) -> None:
+                await meet.set_avatar_speaking(speaking)
+
             # Transcript logging
             transcript_logger = TranscriptLogger(callback=on_heard)
+            avatar_speaking_notifier = AvatarSpeakingNotifier(
+                on_speaking_change=on_avatar_speaking_change,
+            )
 
             # Capture full LLM responses for the on_spoken transcript callback
             response_aggregator = LLMFullResponseAggregator()
@@ -272,6 +403,7 @@ async def run_bot_session(session: "BotSession") -> None:
                 tts,
                 AudioLevelLogger("TTS_OUT"),
                 resampler,
+                avatar_speaking_notifier,
                 AudioLevelLogger("TO_BLACKHOLE"),
                 transport.output(),
                 context_aggregator.assistant(),
@@ -327,8 +459,11 @@ async def run_bot_session(session: "BotSession") -> None:
             # ------------------------------------------------------------------
             # 9. Cleanup
             # ------------------------------------------------------------------
+            await session.clear_meet_driver()
+            await meet.set_avatar_speaking(False)
             await meet.leave()
             await close_browser(context)
+            meeting_cleanup_done = True
 
         session.update_status("ended")
         logger.info("Session %s ended cleanly", session.session_id)
@@ -338,6 +473,16 @@ async def run_bot_session(session: "BotSession") -> None:
         await session.set_error(str(e))
 
     finally:
+        if not meeting_cleanup_done:
+            await session.clear_meet_driver()
+            if meet is not None:
+                try:
+                    await meet.set_avatar_speaking(False)
+                    await meet.leave()
+                except Exception as e:
+                    logger.warning("Error leaving meeting during cleanup: %s", e)
+            if context is not None:
+                await close_browser(context)
         if prev_output:
             set_audio_output(prev_output)
         if prev_input:

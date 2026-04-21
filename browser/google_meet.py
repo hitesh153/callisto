@@ -20,6 +20,7 @@ LOBBY_TIMEOUT_MS = 20_000     # max time to wait for the pre-join lobby
 POLL_INTERVAL_SEC = 5
 
 DEBUG_SCREENSHOT_PATH = "/tmp/callisto_meet_debug.png"
+MIC_STATE_POLL_TIMEOUT_SEC = 5
 
 
 class GoogleMeetError(RuntimeError):
@@ -35,6 +36,11 @@ class GoogleMeetDriver:
     def page(self) -> Optional[Page]:
         return self._page
 
+    def _require_page(self) -> Page:
+        if not self._page or self._page.is_closed():
+            raise GoogleMeetError("Meeting page is not controllable")
+        return self._page
+
     # ------------------------------------------------------------------
     # Join
     # ------------------------------------------------------------------
@@ -42,40 +48,250 @@ class GoogleMeetDriver:
     async def join(self, url: str, bot_name: str) -> None:
         self._page = await self._context.new_page()
         page = self._page
+        page.on("console", lambda msg: logger.info("[meet.console] %s", msg.text))
+        page.on("pageerror", lambda err: logger.warning("[meet.pageerror] %s", err))
 
         # Inject BEFORE navigation — override getUserMedia + WebRTC for maximum audio quality
         # Must run before Meet captures the audio stream, otherwise it's too late
         await page.add_init_script("""
-            // === 1. Disable audio processing in getUserMedia constraints ===
+            // === 1. Disable audio processing + provide a lightweight avatar camera ===
             const origGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-            navigator.mediaDevices.getUserMedia = async (constraints) => {
-                if (constraints && constraints.audio) {
-                    const audioConstraints = typeof constraints.audio === 'object' ? constraints.audio : {};
-                    constraints.audio = {
-                        ...audioConstraints,
-                        // Standard WebRTC constraints
-                        autoGainControl: false,
-                        noiseSuppression: false,
-                        echoCancellation: false,
-                        // Legacy Chrome-specific constraints (still checked by APM)
-                        googEchoCancellation: false,
-                        googAutoGainControl: false,
-                        googAutoGainControl2: false,
-                        googNoiseSuppression: false,
-                        googHighpassFilter: false,
-                        googTypingNoiseDetection: false,
-                    };
+            const AVATAR_WIDTH = 1280;
+            const AVATAR_HEIGHT = 720;
+            const AVATAR_FPS = 20;
+            let avatarCanvas = null;
+            let avatarStream = null;
+            let avatarSpeaking = false;
+            let avatarStartedAt = performance.now();
+
+            function hardenAudioConstraints(audio) {
+                const audioConstraints = typeof audio === 'object' ? audio : {};
+                return {
+                    ...audioConstraints,
+                    autoGainControl: false,
+                    noiseSuppression: false,
+                    echoCancellation: false,
+                    googEchoCancellation: false,
+                    googAutoGainControl: false,
+                    googAutoGainControl2: false,
+                    googNoiseSuppression: false,
+                    googHighpassFilter: false,
+                    googTypingNoiseDetection: false,
+                };
+            }
+
+            function drawAvatarFrame() {
+                if (!avatarCanvas) return;
+                const ctx = avatarCanvas.getContext('2d');
+                const now = performance.now();
+                const t = (now - avatarStartedAt) / 1000;
+                const mouthPulse = avatarSpeaking
+                    ? 0.5 + 0.5 * Math.sin(t * 22)
+                    : 0.15 + 0.05 * Math.sin(t * 2.5);
+                const blink = Math.sin(t * 1.7) > 0.985;
+                const breathe = Math.sin(t * 1.5) * 5;
+
+                const bg = ctx.createLinearGradient(0, 0, AVATAR_WIDTH, AVATAR_HEIGHT);
+                bg.addColorStop(0, '#16213e');
+                bg.addColorStop(0.55, '#2b4162');
+                bg.addColorStop(1, '#0f0c29');
+                ctx.fillStyle = bg;
+                ctx.fillRect(0, 0, AVATAR_WIDTH, AVATAR_HEIGHT);
+
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+                ctx.beginPath();
+                ctx.ellipse(640, 700, 430, 95, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+                ctx.beginPath();
+                ctx.arc(640, 260, 230, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.fillStyle = '#1f2937';
+                ctx.beginPath();
+                ctx.ellipse(640, 720 + breathe, 300, 185, 0, Math.PI, 0);
+                ctx.fill();
+                ctx.fillStyle = '#f8fafc';
+                ctx.beginPath();
+                ctx.moveTo(565, 590 + breathe);
+                ctx.lineTo(715, 590 + breathe);
+                ctx.lineTo(675, 720);
+                ctx.lineTo(605, 720);
+                ctx.closePath();
+                ctx.fill();
+
+                ctx.fillStyle = '#d7a77c';
+                ctx.fillRect(590, 460 + breathe, 100, 140);
+                const skin = ctx.createLinearGradient(500, 160, 750, 540);
+                skin.addColorStop(0, '#f3c6a2');
+                skin.addColorStop(0.65, '#d79b72');
+                skin.addColorStop(1, '#b97955');
+                ctx.fillStyle = skin;
+                ctx.beginPath();
+                ctx.ellipse(640, 330 + breathe, 165, 205, 0, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.fillStyle = '#25170f';
+                ctx.beginPath();
+                ctx.ellipse(640, 170 + breathe, 165, 95, 0, Math.PI, Math.PI * 2);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(520, 300 + breathe, 40, 120, -0.15, Math.PI * 0.6, Math.PI * 1.5);
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(755, 300 + breathe, 38, 120, 0.15, Math.PI * 1.5, Math.PI * 0.4);
+                ctx.fill();
+
+                ctx.strokeStyle = '#2f1f19';
+                ctx.lineWidth = 7;
+                ctx.beginPath();
+                ctx.moveTo(565, 285 + breathe);
+                ctx.quadraticCurveTo(600, 268 + breathe, 635, 282 + breathe);
+                ctx.moveTo(645, 282 + breathe);
+                ctx.quadraticCurveTo(682, 268 + breathe, 717, 285 + breathe);
+                ctx.stroke();
+                ctx.fillStyle = '#1f2937';
+                if (blink) {
+                    ctx.strokeStyle = '#1f2937';
+                    ctx.lineWidth = 4;
+                    ctx.beginPath();
+                    ctx.moveTo(580, 320 + breathe);
+                    ctx.lineTo(625, 320 + breathe);
+                    ctx.moveTo(655, 320 + breathe);
+                    ctx.lineTo(700, 320 + breathe);
+                    ctx.stroke();
+                } else {
+                    ctx.beginPath();
+                    ctx.ellipse(602, 322 + breathe, 18, 12, 0, 0, Math.PI * 2);
+                    ctx.ellipse(678, 322 + breathe, 18, 12, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#f8fafc';
+                    ctx.beginPath();
+                    ctx.arc(608, 317 + breathe, 4, 0, Math.PI * 2);
+                    ctx.arc(684, 317 + breathe, 4, 0, Math.PI * 2);
+                    ctx.fill();
                 }
-                const stream = await origGetUserMedia(constraints);
-                // Mark audio tracks as "music" content — W3C spec says this
-                // defaults AGC, noise suppression, and echo cancellation to false
+
+                ctx.strokeStyle = 'rgba(95, 55, 38, 0.55)';
+                ctx.lineWidth = 4;
+                ctx.beginPath();
+                ctx.moveTo(640, 335 + breathe);
+                ctx.quadraticCurveTo(625, 390 + breathe, 645, 405 + breathe);
+                ctx.stroke();
+
+                const mouthHeight = avatarSpeaking ? 18 + mouthPulse * 42 : 7;
+                ctx.fillStyle = '#5b1d1c';
+                ctx.beginPath();
+                ctx.ellipse(640, 458 + breathe, 58, mouthHeight, 0, 0, Math.PI * 2);
+                ctx.fill();
+                if (avatarSpeaking) {
+                    ctx.fillStyle = 'rgba(255, 216, 200, 0.9)';
+                    ctx.fillRect(603, 438 + breathe, 74, 8);
+                }
+
+                ctx.fillStyle = 'rgba(15, 23, 42, 0.62)';
+                ctx.fillRect(36, 590, 390, 86);
+                ctx.fillStyle = '#e5e7eb';
+                ctx.font = '600 34px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+                ctx.fillText('Callisto AI', 66, 640);
+                ctx.fillStyle = avatarSpeaking ? '#34d399' : '#93c5fd';
+                ctx.font = '24px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+                ctx.fillText(avatarSpeaking ? 'Speaking' : 'Listening', 66, 670);
+
+                requestAnimationFrame(drawAvatarFrame);
+            }
+
+            function markAudioTracksAsMusic(stream) {
                 stream.getAudioTracks().forEach(track => {
                     if ('contentHint' in track) {
                         track.contentHint = 'music';
                         console.log('[Callisto] Set audio track contentHint = music');
                     }
                 });
-                return stream;
+            }
+
+            function getAvatarStream() {
+                if (avatarStream) return avatarStream;
+                avatarCanvas = document.createElement('canvas');
+                avatarCanvas.width = AVATAR_WIDTH;
+                avatarCanvas.height = AVATAR_HEIGHT;
+                avatarCanvas.style.display = 'none';
+                document.documentElement.appendChild(avatarCanvas);
+                drawAvatarFrame();
+                avatarStream = avatarCanvas.captureStream(AVATAR_FPS);
+                avatarStream.getVideoTracks().forEach(track => {
+                    track.contentHint = 'motion';
+                    console.log('[Callisto Avatar] Canvas video track ready:', track.label, track.getSettings?.());
+                });
+                return avatarStream;
+            }
+
+            const origEnumerateDevices = navigator.mediaDevices.enumerateDevices
+                ? navigator.mediaDevices.enumerateDevices.bind(navigator.mediaDevices)
+                : null;
+            const AVATAR_DEVICE_ID = 'callisto-avatar-camera';
+
+            function makeAvatarDevice() {
+                return {
+                    deviceId: AVATAR_DEVICE_ID,
+                    groupId: 'callisto-avatar-group',
+                    kind: 'videoinput',
+                    label: 'Callisto Avatar Camera',
+                    toJSON() {
+                        return {
+                            deviceId: AVATAR_DEVICE_ID,
+                            groupId: 'callisto-avatar-group',
+                            kind: 'videoinput',
+                            label: 'Callisto Avatar Camera',
+                        };
+                    },
+                };
+            }
+
+            if (origEnumerateDevices) {
+                navigator.mediaDevices.enumerateDevices = async () => {
+                    const devices = await origEnumerateDevices();
+                    const hasVideoInput = devices.some(device => device.kind === 'videoinput');
+                    if (hasVideoInput) {
+                        return devices;
+                    }
+                    console.log('[Callisto Avatar] Injecting synthetic camera into enumerateDevices');
+                    return [...devices, makeAvatarDevice()];
+                };
+            }
+
+            window.__callistoSetAvatarSpeaking = (speaking) => {
+                avatarSpeaking = Boolean(speaking);
+                console.log('[Callisto Avatar] speaking =', avatarSpeaking);
+            };
+
+            navigator.mediaDevices.getUserMedia = async (constraints = {}) => {
+                const wantsVideo = Boolean(constraints && constraints.video);
+                const wantsAudio = Boolean(constraints && constraints.audio);
+
+                if (wantsAudio) {
+                    constraints = {
+                        ...constraints,
+                        audio: hardenAudioConstraints(constraints.audio),
+                    };
+                }
+
+                if (!wantsVideo) {
+                    const stream = await origGetUserMedia(constraints);
+                    markAudioTracksAsMusic(stream);
+                    return stream;
+                }
+
+                let audioTracks = [];
+                if (wantsAudio) {
+                    const audioStream = await origGetUserMedia({ audio: constraints.audio, video: false });
+                    markAudioTracksAsMusic(audioStream);
+                    audioTracks = audioStream.getAudioTracks();
+                }
+
+                const avatarTrack = getAvatarStream().getVideoTracks()[0];
+                console.log('[Callisto Avatar] Supplying canvas video track to Meet');
+                return new MediaStream([...audioTracks, avatarTrack]);
             };
 
             // === 1b. Prevent Meet from re-enabling processing via applyConstraints ===
@@ -220,6 +436,7 @@ class GoogleMeetDriver:
 
         # Check for rejection screen ("You can't join this video call")
         await self._check_rejection(page)
+        await self._check_same_account_conflict(page)
 
         await self._set_display_name(page, bot_name)
         await self._configure_av(page)
@@ -229,6 +446,25 @@ class GoogleMeetDriver:
         await self._wait_for_room(page)
 
         logger.info("Bot '%s' successfully joined the meeting", bot_name)
+
+    async def set_avatar_speaking(self, speaking: bool) -> None:
+        """Toggle the browser-side avatar speaking animation if the page is alive."""
+        page = self._page
+        if page is None or page.is_closed():
+            return
+
+        try:
+            await asyncio.wait_for(
+                page.evaluate(
+                    "speaking => window.__callistoSetAvatarSpeaking?.(speaking)",
+                    speaking,
+                ),
+                timeout=0.5,
+            )
+        except TargetClosedError:
+            return
+        except Exception as e:
+            logger.debug("Could not update avatar speaking state: %s", e)
 
     async def _check_rejection(self, page: Page) -> None:
         """Raise a clean error if Meet is showing a rejection/blocked screen."""
@@ -247,6 +483,22 @@ class GoogleMeetDriver:
                         "The meeting may require host admission — have the host admit the bot from the People panel, "
                         "or use a meeting link where the bot's account (hgoyal@ruh.ai) is the host."
                     )
+        except GoogleMeetError:
+            raise
+        except Exception:
+            pass
+
+    async def _check_same_account_conflict(self, page: Page) -> None:
+        """Raise a clean error if Meet offers to switch from another active tab/session."""
+        try:
+            switch_button = page.locator("button:has-text('Switch here')").first
+            if await switch_button.is_visible(timeout=1500):
+                await self._debug_screenshot(page, "same_account_conflict")
+                raise GoogleMeetError(
+                    "Meet is showing 'Switch here', which usually means this Google account is "
+                    "already in the meeting somewhere else. Use a separate bot Google account, "
+                    "or leave the meeting from the other browser before joining."
+                )
         except GoogleMeetError:
             raise
         except Exception:
@@ -299,12 +551,11 @@ class GoogleMeetDriver:
     async def _configure_av(self, page: Page) -> None:
         await self._human_delay()
 
-        # Turn off camera
+        # Ensure camera is ON so Meet publishes the canvas-backed avatar track.
         camera_selectors = [
-            "[data-is-muted='false'][aria-label*='camera' i]",
-            "[jsname='R3Eqxd']",
-            "button[aria-label*='Turn off camera' i]",
-            "button[aria-label*='camera' i][data-is-muted='false']",
+            "button[aria-label*='Turn on camera' i]",
+            "[data-is-muted='true'][aria-label*='camera' i]",
+            "button[aria-label*='camera' i][data-is-muted='true']",
         ]
         for sel in camera_selectors:
             try:
@@ -312,7 +563,7 @@ class GoogleMeetDriver:
                 if await btn.is_visible(timeout=2000):
                     await btn.click()
                     await self._human_delay()
-                    logger.info("Camera disabled")
+                    logger.info("Camera enabled for avatar video")
                     break
             except Exception:
                 continue
@@ -333,19 +584,114 @@ class GoogleMeetDriver:
             except Exception:
                 continue
 
+    async def get_microphone_muted_state(self) -> bool:
+        page = self._require_page()
+        state = await self._get_microphone_state(page)
+        if state is None or state["isMuted"] is None:
+            raise GoogleMeetError("Could not determine microphone state")
+        return bool(state["isMuted"])
+
+    async def mute_microphone(self) -> bool:
+        return await self._set_microphone_muted(True)
+
+    async def unmute_microphone(self) -> bool:
+        return await self._set_microphone_muted(False)
+
+    async def _set_microphone_muted(self, target_muted: bool) -> bool:
+        page = self._require_page()
+        current_state = await self.get_microphone_muted_state()
+        if current_state == target_muted:
+            return current_state
+
+        clicked = await page.evaluate("""
+            () => {
+                const candidates = Array.from(document.querySelectorAll("button, [role='button']"));
+                const isVisible = (node) => {
+                    if (!(node instanceof HTMLElement)) return false;
+                    const style = window.getComputedStyle(node);
+                    return style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0;
+                };
+                const button = candidates.find((node) => {
+                    const label = (node.getAttribute('aria-label') || node.getAttribute('data-tooltip') || '').toLowerCase();
+                    const jsname = (node.getAttribute('jsname') || '').toLowerCase();
+                    return isVisible(node) && (label.includes('microphone') || jsname === 'bohaee');
+                });
+                if (!button) return false;
+                button.click();
+                return true;
+            }
+        """)
+        if not clicked:
+            raise GoogleMeetError("Could not find microphone control")
+
+        await self._human_delay()
+
+        deadline = asyncio.get_event_loop().time() + MIC_STATE_POLL_TIMEOUT_SEC
+        while asyncio.get_event_loop().time() < deadline:
+            try:
+                current_state = await self.get_microphone_muted_state()
+                if current_state == target_muted:
+                    logger.info(
+                        "Microphone %s",
+                        "muted" if target_muted else "unmuted",
+                    )
+                    return current_state
+            except GoogleMeetError:
+                pass
+            await asyncio.sleep(0.25)
+
+        raise GoogleMeetError(
+            f"Microphone did not become {'muted' if target_muted else 'unmuted'}"
+        )
+
+    async def _get_microphone_state(self, page: Page) -> Optional[dict]:
+        try:
+            return await page.evaluate("""
+                () => {
+                    const candidates = Array.from(document.querySelectorAll("button, [role='button']"));
+                    const isVisible = (node) => {
+                        if (!(node instanceof HTMLElement)) return false;
+                        const style = window.getComputedStyle(node);
+                        return style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0;
+                    };
+                    const button = candidates.find((node) => {
+                        const label = (node.getAttribute('aria-label') || node.getAttribute('data-tooltip') || '').toLowerCase();
+                        const jsname = (node.getAttribute('jsname') || '').toLowerCase();
+                        return isVisible(node) && (label.includes('microphone') || jsname === 'bohaee');
+                    });
+                    if (!button) return null;
+
+                    const label = (button.getAttribute('aria-label') || '').toLowerCase();
+                    const dataIsMuted = button.getAttribute('data-is-muted');
+                    let isMuted = null;
+
+                    if (dataIsMuted === 'true') {
+                        isMuted = true;
+                    } else if (dataIsMuted === 'false') {
+                        isMuted = false;
+                    } else if (label.includes('turn on microphone')) {
+                        isMuted = true;
+                    } else if (label.includes('turn off microphone')) {
+                        isMuted = false;
+                    }
+
+                    return { isMuted, label, dataIsMuted };
+                }
+            """)
+        except Exception as e:
+            raise GoogleMeetError(f"Could not inspect microphone control: {e}") from e
+
     async def _click_join(self, page: Page) -> None:
         join_selectors = [
             # Text-based first — most reliable across Meet UI updates
             "button:has-text('Join now')",
             "button:has-text('Ask to join')",
-            "button:has-text('Switch here')",
             "button:has-text('Join')",
             # Attribute-based fallbacks
             "button[jsname='Qx7uuf']",
             "button[jsname='CQylAd']",
             "button[aria-label='Join now']",
             "button[aria-label='Ask to join']",
-            "button[aria-label='Switch here']",
         ]
         for sel in join_selectors:
             try:
@@ -408,6 +754,8 @@ class GoogleMeetDriver:
 
         page = self._page
         logger.info("Leaving meeting...")
+
+        await self.set_avatar_speaking(False)
 
         leave_selectors = [
             "button[jsname='CQylAd'][aria-label*='Leave']",

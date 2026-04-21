@@ -37,7 +37,7 @@ CHROME_ARGS = [
     "--disable-notifications",
     "--autoplay-policy=no-user-gesture-required",
     # Auto-grant mic + camera so Meet doesn't show a permission dialog
-    "--use-fake-ui-for-media-stream",
+    *(["--use-fake-ui-for-media-stream"] if IS_MAC else []),
     # Disable hardware-accelerated video encoding (stability on headless infra)
     "--disable-accelerated-video-encode",
     # Disable WebRTC audio processing — prevents Chrome from treating TTS as noise
