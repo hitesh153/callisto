@@ -46,6 +46,13 @@ from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import (
     Frame,
+    LLMContextFrame,
+    LLMFullResponseEndFrame,
+    LLMFullResponseStartFrame,
+    LLMRunFrame,
+    LLMTextFrame,
+    LLMMessagesFrame,
+    OutputAudioRawFrame,
     TTSAudioRawFrame,
     TTSStartedFrame,
     TTSStoppedFrame,
@@ -58,7 +65,7 @@ from pipecat.processors.audio.vad_processor import VADProcessor
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.aggregators.llm_response import LLMFullResponseAggregator
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
-from pipecat.processors.aggregators.openai_llm_context import OpenAILLMContext
+from pipecat.processors.aggregators.openai_llm_context import OpenAILLMContext, OpenAILLMContextFrame
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transports.local.audio import LocalAudioTransport, LocalAudioTransportParams
 
@@ -186,6 +193,81 @@ class AvatarSpeakingNotifier(FrameProcessor):
         return len(frame.audio) / (bytes_per_sample * channels * sample_rate)
 
 
+class MutedLLMRequestGate(FrameProcessor):
+    """Keeps user context current while preventing muted sessions from replying."""
+
+    def __init__(self, session: "BotSession", **kwargs):
+        super().__init__(**kwargs)
+        self._session = session
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+
+        blocked_frames = (
+            LLMContextFrame,
+            OpenAILLMContextFrame,
+            LLMMessagesFrame,
+            LLMRunFrame,
+        )
+        if direction == FrameDirection.DOWNSTREAM and self._session.is_muted and isinstance(frame, blocked_frames):
+            logger.info(
+                "Session %s: holding reply trigger while muted (%s)",
+                self._session.session_id,
+                frame.__class__.__name__,
+            )
+            return
+
+        await self.push_frame(frame, direction)
+
+
+class MutedAssistantFrameGate(FrameProcessor):
+    """Drops any late assistant response frames that arrive after mute."""
+
+    def __init__(self, session: "BotSession", **kwargs):
+        super().__init__(**kwargs)
+        self._session = session
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+
+        blocked_frames = (
+            LLMFullResponseStartFrame,
+            LLMTextFrame,
+            LLMFullResponseEndFrame,
+        )
+        if direction == FrameDirection.DOWNSTREAM and self._session.is_muted and isinstance(frame, blocked_frames):
+            logger.info(
+                "Session %s: suppressing assistant frame while muted (%s)",
+                self._session.session_id,
+                frame.__class__.__name__,
+            )
+            return
+
+        await self.push_frame(frame, direction)
+
+
+class MutedAudioOutputGate(FrameProcessor):
+    """Safety backstop that ensures muted sessions never emit audio."""
+
+    def __init__(self, session: "BotSession", **kwargs):
+        super().__init__(**kwargs)
+        self._session = session
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+
+        blocked_frames = (
+            TTSAudioRawFrame,
+            OutputAudioRawFrame,
+            TTSStartedFrame,
+            TTSStoppedFrame,
+        )
+        if direction == FrameDirection.DOWNSTREAM and self._session.is_muted and isinstance(frame, blocked_frames):
+            return
+
+        await self.push_frame(frame, direction)
+
+
 async def run_bot_session(session: "BotSession") -> None:
     settings = get_settings()
     prev_output = get_current_audio_output()
@@ -270,6 +352,8 @@ async def run_bot_session(session: "BotSession") -> None:
                 session.update_status("listening")
 
             def on_spoken(text: str) -> None:
+                if session.is_muted:
+                    return
                 entry = TranscriptEntry(
                     speaker=session.persona_name,
                     text=text,
@@ -345,6 +429,9 @@ async def run_bot_session(session: "BotSession") -> None:
             avatar_speaking_notifier = AvatarSpeakingNotifier(
                 on_speaking_change=on_avatar_speaking_change,
             )
+            muted_llm_request_gate = MutedLLMRequestGate(session)
+            muted_assistant_frame_gate = MutedAssistantFrameGate(session)
+            muted_audio_output_gate = MutedAudioOutputGate(session)
 
             # Capture full LLM responses for the on_spoken transcript callback
             response_aggregator = LLMFullResponseAggregator()
@@ -398,11 +485,14 @@ async def run_bot_session(session: "BotSession") -> None:
                 stt,
                 transcript_logger,
                 context_aggregator.user(),
+                muted_llm_request_gate,
                 llm,
+                muted_assistant_frame_gate,
                 response_aggregator,
                 tts,
                 AudioLevelLogger("TTS_OUT"),
                 resampler,
+                muted_audio_output_gate,
                 avatar_speaking_notifier,
                 AudioLevelLogger("TO_BLACKHOLE"),
                 transport.output(),
@@ -415,6 +505,7 @@ async def run_bot_session(session: "BotSession") -> None:
                 pipeline,
                 params=PipelineParams(allow_interruptions=False),
             )
+            await session.attach_pipeline_task(task)
             runner = PipelineRunner()
 
             # ------------------------------------------------------------------
@@ -460,6 +551,7 @@ async def run_bot_session(session: "BotSession") -> None:
             # 9. Cleanup
             # ------------------------------------------------------------------
             await session.clear_meet_driver()
+            await session.clear_pipeline_task()
             await meet.set_avatar_speaking(False)
             await meet.leave()
             await close_browser(context)
@@ -475,6 +567,7 @@ async def run_bot_session(session: "BotSession") -> None:
     finally:
         if not meeting_cleanup_done:
             await session.clear_meet_driver()
+            await session.clear_pipeline_task()
             if meet is not None:
                 try:
                     await meet.set_avatar_speaking(False)

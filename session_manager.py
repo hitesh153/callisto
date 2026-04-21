@@ -13,11 +13,13 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
 from fastapi import WebSocket
+from pipecat.frames.frames import InterruptionFrame
 
 from models.schemas import SessionStatus, SessionStatusLiteral, TranscriptEntry
 
 if TYPE_CHECKING:
     from browser.google_meet import GoogleMeetDriver
+    from pipecat.pipeline.task import PipelineTask
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +47,7 @@ class BotSession:
     stop_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     control_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     meet_driver: Optional["GoogleMeetDriver"] = field(default=None, repr=False)
+    pipeline_task: Optional["PipelineTask"] = field(default=None, repr=False)
 
     joined_at: Optional[datetime] = None
     participant_count: Optional[int] = None
@@ -90,6 +93,14 @@ class BotSession:
         async with self.control_lock:
             self.meet_driver = None
 
+    async def attach_pipeline_task(self, pipeline_task: "PipelineTask") -> None:
+        async with self.control_lock:
+            self.pipeline_task = pipeline_task
+
+    async def clear_pipeline_task(self) -> None:
+        async with self.control_lock:
+            self.pipeline_task = None
+
     async def refresh_mute_state(self) -> bool:
         async with self.control_lock:
             if not self.meet_driver:
@@ -118,6 +129,11 @@ class BotSession:
                     self.is_muted = await self.meet_driver.mute_microphone()
                 else:
                     self.is_muted = await self.meet_driver.unmute_microphone()
+
+                if muted and self.pipeline_task:
+                    await self.pipeline_task.queue_frame(InterruptionFrame())
+                    if self.status == "speaking":
+                        self.update_status("listening")
             except SessionControlError:
                 raise
             except Exception as e:

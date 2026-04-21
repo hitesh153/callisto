@@ -484,17 +484,18 @@
     container.innerHTML = ids.map(id => {
       const s = sessions[id];
       const isActive = id === activeSessionId;
-      const badgeClass = `badge badge-${s.status || 'joining'}`;
+      const displayStatus = s.is_muted && s.status === 'speaking' ? 'listening' : (s.status || 'joining');
+      const badgeClass = `badge badge-${displayStatus}`;
       const canLeave = !['ended', 'error', 'leaving'].includes(s.status);
       const canToggleMute = ['in_meeting', 'listening', 'speaking'].includes(s.status);
-      const muteLabel = s.is_muted ? 'Unmute' : 'Mute';
+      const muteLabel = s.is_muted ? 'Unmute & Resume' : 'Mute & Pause';
       const shortUrl = s.meeting_url ? s.meeting_url.replace('https://meet.google.com/', 'meet.google.com/') : '';
 
       return `
         <div class="session-card ${isActive ? 'active' : ''}" onclick="selectSession('${id}')">
           <div class="session-card-header">
             <span class="session-id">${id}</span>
-            <span class="${badgeClass}">${s.status || 'joining'}</span>
+            <span class="${badgeClass}">${displayStatus}</span>
           </div>
           <div class="session-url">${shortUrl}</div>
           <div style="display:flex; align-items:center; gap:8px; margin-top:2px;">
@@ -521,7 +522,7 @@
       <div class="transcript-header">
         <h2>${sess?.persona_name || 'Aria'}</h2>
         <span class="session-label">#${sessionId}</span>
-        ${sess?.is_muted ? '<span class="badge badge-leaving">Mic Muted</span>' : ''}
+        ${sess?.is_muted ? '<span class="badge badge-leaving">Muted · Listening</span>' : ''}
         ${sess?.status === 'in_meeting' || sess?.status === 'listening' || sess?.status === 'speaking'
           ? '<span class="badge badge-in_meeting" style="margin-left:auto;">● Live</span>'
           : ''}
