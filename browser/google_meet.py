@@ -56,13 +56,20 @@ class GoogleMeetDriver:
         await page.add_init_script("""
             // === 1. Disable audio processing + provide a lightweight avatar camera ===
             const origGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-            const AVATAR_WIDTH = 1280;
-            const AVATAR_HEIGHT = 720;
-            const AVATAR_FPS = 20;
+            // Keep art coordinates at 1280x720, but render a smaller canvas and
+            // throttle paints aggressively for CPU-only VPS environments.
+            const AVATAR_ART_WIDTH = 1280;
+            const AVATAR_ART_HEIGHT = 720;
+            const AVATAR_WIDTH = 640;
+            const AVATAR_HEIGHT = 360;
+            const AVATAR_STREAM_FPS = 12;
+            const AVATAR_SPEAKING_FPS = 10;
+            const AVATAR_IDLE_FPS = 4;
             let avatarCanvas = null;
             let avatarStream = null;
             let avatarSpeaking = false;
             let avatarStartedAt = performance.now();
+            let avatarFrameTimer = null;
 
             function hardenAudioConstraints(audio) {
                 const audioConstraints = typeof audio === 'object' ? audio : {};
@@ -90,13 +97,19 @@ class GoogleMeetDriver:
                     : 0.15 + 0.05 * Math.sin(t * 2.5);
                 const blink = Math.sin(t * 1.7) > 0.985;
                 const breathe = Math.sin(t * 1.5) * 5;
+                const scaleX = AVATAR_WIDTH / AVATAR_ART_WIDTH;
+                const scaleY = AVATAR_HEIGHT / AVATAR_ART_HEIGHT;
 
-                const bg = ctx.createLinearGradient(0, 0, AVATAR_WIDTH, AVATAR_HEIGHT);
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                ctx.clearRect(0, 0, AVATAR_WIDTH, AVATAR_HEIGHT);
+                ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+
+                const bg = ctx.createLinearGradient(0, 0, AVATAR_ART_WIDTH, AVATAR_ART_HEIGHT);
                 bg.addColorStop(0, '#16213e');
                 bg.addColorStop(0.55, '#2b4162');
                 bg.addColorStop(1, '#0f0c29');
                 ctx.fillStyle = bg;
-                ctx.fillRect(0, 0, AVATAR_WIDTH, AVATAR_HEIGHT);
+                ctx.fillRect(0, 0, AVATAR_ART_WIDTH, AVATAR_ART_HEIGHT);
 
                 ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
                 ctx.beginPath();
@@ -198,7 +211,8 @@ class GoogleMeetDriver:
                 ctx.font = '24px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
                 ctx.fillText(avatarSpeaking ? 'Speaking' : 'Listening', 66, 670);
 
-                requestAnimationFrame(drawAvatarFrame);
+                const frameDelayMs = 1000 / (avatarSpeaking ? AVATAR_SPEAKING_FPS : AVATAR_IDLE_FPS);
+                avatarFrameTimer = window.setTimeout(drawAvatarFrame, frameDelayMs);
             }
 
             function markAudioTracksAsMusic(stream) {
@@ -218,7 +232,7 @@ class GoogleMeetDriver:
                 avatarCanvas.style.display = 'none';
                 document.documentElement.appendChild(avatarCanvas);
                 drawAvatarFrame();
-                avatarStream = avatarCanvas.captureStream(AVATAR_FPS);
+                avatarStream = avatarCanvas.captureStream(AVATAR_STREAM_FPS);
                 avatarStream.getVideoTracks().forEach(track => {
                     track.contentHint = 'motion';
                     console.log('[Callisto Avatar] Canvas video track ready:', track.label, track.getSettings?.());
