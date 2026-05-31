@@ -192,7 +192,7 @@ curl http://127.0.0.1:8765/status/a1b2c3d4
   "joined_at": "2026-04-08T19:30:00Z",
   "participant_count": 5,
   "transcript": [
-    {"speaker": "User", "text": "Hey Aria, what's the agenda?", "timestamp": "...", "direction": "in"},
+    {"speaker": "Hitesh", "text": "Hey Aria, what's the agenda?", "timestamp": "...", "direction": "in"},
     {"speaker": "Aria", "text": "The agenda is review Q2 goals.", "timestamp": "...", "direction": "out"}
   ],
   "error_message": null
@@ -260,6 +260,7 @@ Create `.env` from `.env.example`. All settings are optional except API keys.
 | `DEEPGRAM_MODEL` | `nova-2` | Deepgram model |
 | `DEEPGRAM_LANGUAGE` | `en-US` | Language code |
 | `DEEPGRAM_ENDPOINTING` | `200` | Milliseconds of silence to finalize utterance |
+| `DEEPGRAM_DIARIZE` | `True` | Label inbound transcript words by detected speaker (`Speaker 1`, `Speaker 2`, etc.) |
 
 ### Text-to-Speech
 
@@ -313,6 +314,8 @@ Create `.env` from `.env.example`. All settings are optional except API keys.
 |----------|---------|-------------|
 | `CHROME_EXECUTABLE_PATH` | `/Applications/Google Chrome.app/.../Google Chrome` | Path to Chrome binary |
 | `CHROME_PROFILE_DIR` | `./chrome_profile` | Persistent Chrome profile directory |
+| `MEET_CAPTION_CAPTURE_ENABLED` | `True` | Turn on Meet captions and use caption speaker names for inbound transcript entries |
+| `MEET_CAPTION_POLL_INTERVAL_SEC` | `0.7` | Seconds between browser caption queue polls |
 
 ### Service
 

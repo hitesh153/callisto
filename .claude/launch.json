@@ -3,10 +3,9 @@
   "configurations": [
     {
       "name": "callisto",
-      "runtimeExecutable": "/Users/hiteshgoyal/Desktop/Projects/Experiments/Trials/callisto/.venv/bin/uvicorn",
-      "runtimeArgs": ["main:app", "--host", "127.0.0.1", "--port", "8765", "--reload"],
-      "port": 8765,
-      "cwd": "/Users/hiteshgoyal/Desktop/Projects/Experiments/Trials/callisto"
+      "runtimeExecutable": ".venv/bin/python",
+      "runtimeArgs": ["-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", "8765", "--reload"],
+      "port": 8765
     }
   ]
 }

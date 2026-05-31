@@ -8,3 +8,4 @@ chrome_profile/
 .DS_Store
 *.log
 .claude/settings.local.json
+.omx/

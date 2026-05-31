@@ -21,6 +21,191 @@ POLL_INTERVAL_SEC = 5
 
 DEBUG_SCREENSHOT_PATH = "/tmp/callisto_meet_debug.png"
 
+CAPTION_OBSERVER_SCRIPT = r"""
+(() => {
+    if (window.__callistoCaptions?.installed) {
+        return true;
+    }
+
+    const state = {
+        installed: true,
+        queue: [],
+        seen: new Map(),
+    };
+
+    function clean(value) {
+        return String(value || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    function visible(element) {
+        if (!element || !(element instanceof HTMLElement)) return false;
+        const style = window.getComputedStyle(element);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+            return false;
+        }
+        const rect = element.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    }
+
+    function looksLikeControlText(text) {
+        const lowered = text.toLowerCase();
+        return [
+            'captions',
+            'turn on captions',
+            'turn off captions',
+            'show captions',
+            'hide captions',
+            'more options',
+            'leave call',
+            'microphone',
+            'camera',
+            'present now',
+        ].some((phrase) => lowered === phrase || lowered.includes(phrase));
+    }
+
+    function validSpeaker(speaker) {
+        const value = clean(speaker).replace(/:$/, '');
+        if (!value || value.length > 80) return false;
+        if (looksLikeControlText(value)) return false;
+        return value.split(/\s+/).length <= 8;
+    }
+
+    function validText(text) {
+        const value = clean(text);
+        if (value.length < 3 || value.length > 500) return false;
+        return !looksLikeControlText(value);
+    }
+
+    function parseRawText(rawText) {
+        const raw = String(rawText || '').replace(/\u00a0/g, ' ').trim();
+        if (!raw) return null;
+
+        const lines = raw.split(/\n+/).map(clean).filter(Boolean);
+        if (lines.length >= 2) {
+            return {
+                speaker: lines[0].replace(/:$/, ''),
+                text: clean(lines.slice(1).join(' ')),
+            };
+        }
+
+        const colonMatch = clean(raw).match(/^([^:]{1,80}):\s+(.{3,})$/);
+        if (colonMatch) {
+            return {
+                speaker: colonMatch[1].replace(/:$/, ''),
+                text: clean(colonMatch[2]),
+            };
+        }
+
+        return null;
+    }
+
+    function parseStructuredElement(element) {
+        const childTexts = Array.from(element.children || [])
+            .filter(visible)
+            .map((child) => clean(child.innerText || child.textContent))
+            .filter(Boolean);
+
+        const unique = [];
+        for (const text of childTexts) {
+            if (!unique.includes(text)) {
+                unique.push(text);
+            }
+        }
+
+        if (unique.length >= 2) {
+            return {
+                speaker: unique[0].replace(/:$/, ''),
+                text: clean(unique.slice(1).join(' ')),
+            };
+        }
+
+        return parseRawText(element.innerText || element.textContent);
+    }
+
+    function remember(candidate) {
+        if (!candidate) return;
+        const speaker = clean(candidate.speaker).replace(/:$/, '');
+        const text = clean(candidate.text);
+        if (!validSpeaker(speaker) || !validText(text)) return;
+
+        const now = Date.now();
+        const key = `${speaker}|${text}`.toLowerCase();
+        const seenAt = state.seen.get(key);
+        if (seenAt && now - seenAt < 15000) return;
+
+        state.seen.set(key, now);
+        for (const [oldKey, oldAt] of state.seen.entries()) {
+            if (now - oldAt > 30000) {
+                state.seen.delete(oldKey);
+            }
+        }
+
+        state.queue.push({
+            speaker,
+            text,
+            timestamp: new Date().toISOString(),
+        });
+        console.debug('[Callisto Captions]', speaker, text);
+    }
+
+    function candidateElements() {
+        const elements = new Set();
+        const liveRoots = Array.from(
+            document.querySelectorAll('[aria-live], [role="status"], [role="log"]')
+        ).filter(visible);
+
+        for (const root of liveRoots) {
+            elements.add(root);
+            root.querySelectorAll('div, span').forEach((element) => elements.add(element));
+        }
+
+        document.querySelectorAll('div').forEach((element) => {
+            if (!visible(element)) return;
+            const rect = element.getBoundingClientRect();
+            const text = clean(element.innerText || element.textContent);
+            if (
+                rect.top < window.innerHeight * 0.35 ||
+                rect.width < 120 ||
+                rect.height < 18 ||
+                text.length < 6 ||
+                text.length > 500 ||
+                element.querySelector('button, input, textarea, select')
+            ) {
+                return;
+            }
+            elements.add(element);
+        });
+
+        return Array.from(elements);
+    }
+
+    function scan() {
+        try {
+            for (const element of candidateElements()) {
+                remember(parseStructuredElement(element));
+            }
+        } catch (error) {
+            console.debug('[Callisto Captions] scan failed:', error);
+        }
+    }
+
+    state.observer = new MutationObserver(scan);
+    state.observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+    });
+    state.interval = window.setInterval(scan, 700);
+
+    window.__callistoCaptions = state;
+    window.__callistoReadCaptions = () => state.queue.splice(0, state.queue.length);
+
+    scan();
+    console.log('[Callisto Captions] observer installed');
+    return true;
+})()
+"""
+
 
 class GoogleMeetError(RuntimeError):
     pass
@@ -433,6 +618,82 @@ class GoogleMeetDriver:
             return
         except Exception as e:
             logger.debug("Could not update avatar speaking state: %s", e)
+
+    async def enable_captions(self) -> bool:
+        """Turn on Meet captions when the control is available."""
+        page = self._page
+        if page is None or page.is_closed():
+            return False
+
+        already_on_selectors = [
+            "button[aria-label*='Turn off captions' i]",
+            "button[aria-label*='Hide captions' i]",
+            "button[aria-label*='Captions' i][aria-pressed='true']",
+        ]
+        for selector in already_on_selectors:
+            try:
+                if await page.locator(selector).first.is_visible(timeout=700):
+                    logger.info("Meet captions already enabled")
+                    return True
+            except Exception:
+                continue
+
+        turn_on_selectors = [
+            "button[aria-label*='Turn on captions' i]",
+            "button[aria-label*='Show captions' i]",
+            "button[aria-label*='Captions' i][aria-pressed='false']",
+            "button:has-text('Turn on captions')",
+        ]
+        for selector in turn_on_selectors:
+            try:
+                button = page.locator(selector).first
+                if await button.is_visible(timeout=1000):
+                    await button.click()
+                    await asyncio.sleep(0.5)
+                    logger.info("Meet captions enabled via: %s", selector)
+                    return True
+            except Exception:
+                continue
+
+        try:
+            await page.keyboard.press("c")
+            await asyncio.sleep(0.5)
+            logger.info("Requested Meet captions via keyboard shortcut")
+            return True
+        except Exception as e:
+            logger.debug("Could not toggle Meet captions: %s", e)
+            return False
+
+    async def install_caption_observer(self) -> bool:
+        """Install the browser-side caption observer."""
+        page = self._page
+        if page is None or page.is_closed():
+            return False
+
+        try:
+            return bool(await page.evaluate(CAPTION_OBSERVER_SCRIPT))
+        except TargetClosedError:
+            return False
+        except Exception as e:
+            logger.warning("Could not install Meet caption observer: %s", e)
+            return False
+
+    async def read_caption_events(self) -> list[dict]:
+        """Drain caption events collected by the browser-side observer."""
+        page = self._page
+        if page is None or page.is_closed():
+            return []
+
+        try:
+            events = await page.evaluate(
+                "() => window.__callistoReadCaptions?.() || []"
+            )
+            return events if isinstance(events, list) else []
+        except TargetClosedError:
+            return []
+        except Exception as e:
+            logger.debug("Could not read Meet caption events: %s", e)
+            return []
 
     async def _check_rejection(self, page: Page) -> None:
         """Raise a clean error if Meet is showing a rejection/blocked screen."""

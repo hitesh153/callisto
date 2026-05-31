@@ -19,8 +19,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import time
+from collections import deque
 from datetime import datetime, timezone
-from typing import Awaitable, Callable, TYPE_CHECKING
+from typing import Any, Awaitable, Callable, TYPE_CHECKING
 
 from playwright.async_api import async_playwright
 
@@ -74,6 +77,225 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 MIN_TRANSCRIPT_LENGTH = 3  # Ignore very short fragments (often artifacts)
+DEFAULT_PARTICIPANT_LABEL = "Participant"
+RECENT_TRANSCRIPT_WINDOW_SEC = 20.0
+STT_FALLBACK_DELAY_SEC = 2.0
+
+_TRANSCRIPT_NORMALIZER = re.compile(r"[^a-z0-9]+")
+
+
+def _field(value: Any, name: str, default: Any = None) -> Any:
+    if isinstance(value, dict):
+        return value.get(name, default)
+    return getattr(value, name, default)
+
+
+def _fallback_speaker(frame: TranscriptionFrame) -> str:
+    user_id = str(getattr(frame, "user_id", "") or "").strip()
+    if user_id.lower() in {"", "user", "participant"}:
+        return DEFAULT_PARTICIPANT_LABEL
+    return user_id
+
+
+def _speaker_label(speaker: Any) -> str:
+    if speaker is None:
+        return DEFAULT_PARTICIPANT_LABEL
+
+    if isinstance(speaker, str):
+        stripped = speaker.strip()
+        if not stripped:
+            return DEFAULT_PARTICIPANT_LABEL
+        if stripped.lower().startswith("speaker "):
+            return stripped
+        speaker = stripped
+
+    try:
+        speaker_number = float(speaker)
+    except (TypeError, ValueError):
+        return f"Speaker {speaker}"
+
+    if speaker_number.is_integer():
+        return f"Speaker {int(speaker_number) + 1}"
+    return f"Speaker {speaker}"
+
+
+def _deepgram_words(frame: TranscriptionFrame) -> list[Any]:
+    result = getattr(frame, "result", None)
+    channel = _field(result, "channel")
+    alternatives = _field(channel, "alternatives", []) or []
+    if not alternatives:
+        return []
+    return _field(alternatives[0], "words", []) or []
+
+
+def diarized_transcript_segments(frame: TranscriptionFrame) -> list[tuple[str, str]]:
+    """Return contiguous transcript segments grouped by Deepgram speaker label."""
+    fallback_speaker = _fallback_speaker(frame)
+    segments: list[tuple[str, str]] = []
+    current_speaker: str | None = None
+    current_words: list[str] = []
+
+    for word in _deepgram_words(frame):
+        text = str(
+            _field(word, "punctuated_word") or _field(word, "word") or ""
+        ).strip()
+        if not text:
+            continue
+
+        speaker = _field(word, "speaker")
+        speaker_label = (
+            _speaker_label(speaker) if speaker is not None else fallback_speaker
+        )
+
+        if current_speaker is not None and speaker_label != current_speaker:
+            segments.append((current_speaker, " ".join(current_words)))
+            current_words = []
+
+        current_speaker = speaker_label
+        current_words.append(text)
+
+    if current_speaker is not None and current_words:
+        segments.append((current_speaker, " ".join(current_words)))
+
+    if segments:
+        return segments
+
+    text = frame.text.strip()
+    return [(fallback_speaker, text)] if text else []
+
+
+def _normalized_transcript_text(text: str) -> str:
+    return _TRANSCRIPT_NORMALIZER.sub(" ", text.lower()).strip()
+
+
+def _same_transcript_text(left: str, right: str) -> bool:
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    if min(len(left), len(right)) >= 20 and (left in right or right in left):
+        return True
+
+    left_tokens = set(left.split())
+    right_tokens = set(right.split())
+    if len(left_tokens) < 3 or len(right_tokens) < 3:
+        return False
+
+    overlap = len(left_tokens & right_tokens)
+    return overlap / min(len(left_tokens), len(right_tokens)) >= 0.8
+
+
+class TranscriptCoordinator:
+    """Merges named Meet captions with delayed Deepgram transcript fallback."""
+
+    def __init__(
+        self,
+        session: "BotSession",
+        *,
+        prefer_named_captions: bool,
+        bot_name: str,
+        fallback_delay_secs: float = STT_FALLBACK_DELAY_SEC,
+    ) -> None:
+        self._session = session
+        self._prefer_named_captions = prefer_named_captions
+        self._bot_name = bot_name.strip().lower()
+        self._fallback_delay_secs = fallback_delay_secs
+        self._recent_captions: deque[tuple[float, str]] = deque()
+        self._recent_bot_speech: deque[tuple[float, str]] = deque()
+        self._pending: list[asyncio.Task] = []
+
+    def on_stt(self, speaker: str, text: str) -> None:
+        normalized = _normalized_transcript_text(text)
+        if not normalized:
+            return
+
+        if self._matches_recent(self._recent_captions, normalized):
+            return
+
+        if not self._prefer_named_captions:
+            self._append_inbound(speaker, text)
+            return
+
+        task = asyncio.create_task(
+            self._append_stt_after_caption_grace(speaker, text, normalized)
+        )
+        self._pending.append(task)
+        task.add_done_callback(self._forget_pending)
+
+    def on_caption(self, speaker: str, text: str) -> None:
+        normalized = _normalized_transcript_text(text)
+        if not normalized:
+            return
+        if self._is_bot_speaker(speaker) or self._matches_recent(
+            self._recent_bot_speech,
+            normalized,
+        ):
+            return
+        if self._matches_recent(self._recent_captions, normalized):
+            return
+
+        self._remember(self._recent_captions, normalized)
+        self._append_inbound(speaker, text)
+
+    def on_bot_spoken(self, text: str) -> None:
+        normalized = _normalized_transcript_text(text)
+        if normalized:
+            self._remember(self._recent_bot_speech, normalized)
+
+    async def close(self) -> None:
+        tasks = [task for task in self._pending if not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _append_stt_after_caption_grace(
+        self,
+        speaker: str,
+        text: str,
+        normalized: str,
+    ) -> None:
+        await asyncio.sleep(self._fallback_delay_secs)
+        if not self._matches_recent(self._recent_captions, normalized):
+            self._append_inbound(speaker, text)
+
+    def _append_inbound(self, speaker: str, text: str) -> None:
+        cleaned_text = text.strip()
+        if len(cleaned_text) < MIN_TRANSCRIPT_LENGTH:
+            return
+
+        entry = TranscriptEntry(
+            speaker=speaker.strip() or DEFAULT_PARTICIPANT_LABEL,
+            text=cleaned_text,
+            timestamp=datetime.now(timezone.utc),
+            direction="in",
+        )
+        self._session.append_transcript(entry)
+        self._session.update_status("listening")
+
+    def _remember(self, entries: deque[tuple[float, str]], normalized: str) -> None:
+        now = time.monotonic()
+        entries.append((now, normalized))
+        self._prune(entries, now)
+
+    def _matches_recent(self, entries: deque[tuple[float, str]], normalized: str) -> bool:
+        now = time.monotonic()
+        self._prune(entries, now)
+        return any(_same_transcript_text(existing, normalized) for _, existing in entries)
+
+    @staticmethod
+    def _prune(entries: deque[tuple[float, str]], now: float) -> None:
+        while entries and now - entries[0][0] > RECENT_TRANSCRIPT_WINDOW_SEC:
+            entries.popleft()
+
+    def _forget_pending(self, task: asyncio.Task) -> None:
+        try:
+            self._pending.remove(task)
+        except ValueError:
+            pass
+
+    def _is_bot_speaker(self, speaker: str) -> bool:
+        return bool(self._bot_name) and speaker.strip().lower() == self._bot_name
 
 
 class TranscriptLogger(FrameProcessor):
@@ -86,11 +308,10 @@ class TranscriptLogger(FrameProcessor):
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if isinstance(frame, TranscriptionFrame):
-            text = frame.text.strip()
-            if text and len(text) >= MIN_TRANSCRIPT_LENGTH:
-                participant = getattr(frame, "user_id", "participant")
-                logger.info("[Heard] %s: %s", participant, text)
-                self._callback(participant, text)
+            for participant, text in diarized_transcript_segments(frame):
+                if text and len(text) >= MIN_TRANSCRIPT_LENGTH:
+                    logger.info("[Heard] %s: %s", participant, text)
+                    self._callback(participant, text)
         await self.push_frame(frame, direction)
 
 
@@ -199,6 +420,8 @@ async def run_bot_session(session: "BotSession") -> None:
     context = None
     meet = None
     meeting_cleanup_done = False
+    transcript_coordinator = None
+    caption_task: asyncio.Task | None = None
 
     try:
         # ------------------------------------------------------------------
@@ -248,17 +471,17 @@ async def run_bot_session(session: "BotSession") -> None:
             # ------------------------------------------------------------------
             # 4. Build transcript callbacks
             # ------------------------------------------------------------------
+            transcript_coordinator = TranscriptCoordinator(
+                session,
+                prefer_named_captions=settings.meet_caption_capture_enabled,
+                bot_name=session.persona_name,
+            )
+
             def on_heard(speaker: str, text: str) -> None:
-                entry = TranscriptEntry(
-                    speaker=speaker,
-                    text=text,
-                    timestamp=datetime.now(timezone.utc),
-                    direction="in",
-                )
-                session.append_transcript(entry)
-                session.update_status("listening")
+                transcript_coordinator.on_stt(speaker, text)
 
             def on_spoken(text: str) -> None:
+                transcript_coordinator.on_bot_spoken(text)
                 entry = TranscriptEntry(
                     speaker=session.persona_name,
                     text=text,
@@ -267,6 +490,37 @@ async def run_bot_session(session: "BotSession") -> None:
                 )
                 session.append_transcript(entry)
                 session.update_status("speaking")
+
+            async def _caption_poll() -> None:
+                try:
+                    captions_requested = await meet.enable_captions()
+                    observer_installed = await meet.install_caption_observer()
+                    if not observer_installed:
+                        logger.warning(
+                            "Meet caption observer unavailable; using Deepgram fallback labels"
+                        )
+                        return
+
+                    if not captions_requested:
+                        logger.warning(
+                            "Meet captions may be disabled; waiting for any visible captions"
+                        )
+
+                    poll_interval = max(0.2, settings.meet_caption_poll_interval_sec)
+                    while not session.stop_event.is_set():
+                        for event in await meet.read_caption_events():
+                            speaker = str(event.get("speaker") or "").strip()
+                            text = str(event.get("text") or "").strip()
+                            if speaker and text:
+                                transcript_coordinator.on_caption(speaker, text)
+                        await asyncio.sleep(poll_interval)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    logger.warning("Meet caption polling stopped: %s", e)
+
+            if settings.meet_caption_capture_enabled:
+                caption_task = asyncio.create_task(_caption_poll())
 
             # ------------------------------------------------------------------
             # 5. Build system prompt
@@ -306,6 +560,7 @@ async def run_bot_session(session: "BotSession") -> None:
                 model=settings.deepgram_model,
                 language=settings.deepgram_language,
                 endpointing=settings.deepgram_endpointing,
+                diarize=settings.deepgram_diarize,
             )
 
             # Streaming LLM — emits LLMTextFrame per token, TTS synthesizes
@@ -461,6 +716,16 @@ async def run_bot_session(session: "BotSession") -> None:
                     await watchdog_task
                 except asyncio.CancelledError:
                     pass
+                if caption_task:
+                    caption_task.cancel()
+                    try:
+                        await caption_task
+                    except asyncio.CancelledError:
+                        pass
+                    except Exception as e:
+                        logger.debug("Caption polling task ended with error: %s", e)
+                if transcript_coordinator:
+                    await transcript_coordinator.close()
 
             # ------------------------------------------------------------------
             # 9. Cleanup

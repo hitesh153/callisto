@@ -33,10 +33,10 @@ audio/
   device_finder.py          # BlackHole device enumeration
 browser/
   playwright_driver.py      # Chrome launch + audio device switching
-  google_meet.py            # Meet join/leave automation + WebRTC overrides
+  google_meet.py            # Meet join/leave automation + WebRTC overrides + caption capture
 pipeline/
-  bot_pipeline.py           # Main pipeline orchestration + watchdog
-  stt_processor.py          # Deepgram STT config
+  bot_pipeline.py           # Main pipeline orchestration + watchdog + TranscriptCoordinator (diarization/caption merge) + context summarization
+  stt_processor.py          # Deepgram STT config (+ speaker diarization)
   tts_processor.py          # ElevenLabs/Cartesia/Deepgram TTS factory
   audio_resampler.py        # soxr streaming resampler (mono→stereo + optional rate conversion)
   audio_level_logger.py     # Audio volume monitoring for debugging
@@ -47,10 +47,12 @@ models/schemas.py           # Pydantic request/response models
 scripts/
   check_devices.py          # CLI device verification tool
   setup_profile.py          # One-time Playwright Chrome profile setup for Google sign-in
+tests/
+  test_transcript_diarization.py  # Unit tests for diarized transcript segmentation + TranscriptCoordinator
 ```
 
 ## Key APIs & Services
-- **STT:** Deepgram Nova-2 (16kHz mono input, 200ms endpointing)
+- **STT:** Deepgram Nova-2 (16kHz mono input, 200ms endpointing, speaker diarization)
 - **LLM:** OpenAI GPT-4o-mini via Pipecat `OpenAILLMService` (streaming tokens, max 256 completion tokens)
 - **TTS (default):** Deepgram Aura-2 (native 48kHz, single-vendor with STT, ~90ms TTFB)
 - **TTS (alt):** ElevenLabs Turbo v2.5 (24kHz on Starter, 44.1kHz on Pro)
@@ -81,7 +83,8 @@ Set `TTS_PROVIDER` in `.env` to one of: `deepgram`, `elevenlabs`, `cartesia`.
 Managed by Pipecat's `OpenAILLMContext` + `LLMContextAggregatorPair`:
 - `UserContextAggregator` converts `TranscriptionFrame` → `LLMContextFrame`
 - `AssistantContextAggregator` captures LLM response back into context
-- No manual history trimming yet — works for meetings under ~1 hour
+- Auto context summarization (Pipecat `LLMAutoContextSummarizationConfig`) compresses old turns once the context exceeds `CONTEXT_SUMMARIZATION_MAX_TOKENS`; toggle via `ENABLE_CONTEXT_SUMMARIZATION`
+- Inbound turns are speaker-labeled by merging Deepgram diarization with Google Meet captions (`TranscriptCoordinator` in `bot_pipeline.py`)
 
 ## Chrome/WebRTC Audio Overrides
 The bot injects JavaScript pre-navigation to:
@@ -107,14 +110,16 @@ DEBUG_AUDIO=1 uvicorn main:app --host 127.0.0.1 --port 8765
 
 # Join a meeting
 curl -X POST http://127.0.0.1:8765/join -H 'Content-Type: application/json' -d '{"meeting_url": "https://meet.google.com/xxx-xxxx-xxx"}'
+
+# Run unit tests
+python -m unittest discover tests
 ```
 
 ## Known Remaining Limitations
 1. **System-wide audio routing** — `SwitchAudioSource` affects entire macOS, limits to 1 concurrent session
-2. **No history trimming** — Context grows unboundedly in long meetings (>1 hour may hit token limits)
-3. **macOS only** — BlackHole + SwitchAudioSource dependency; needs PulseAudio/PipeWire for Linux
-4. **Same-account conflict** — Bot and host cannot use the same Google account in the same meeting (Meet shows "Switch here" instead of "Join now")
-5. **macOS CoreAudio quality ceiling** — All virtual audio devices on macOS have ~20kHz frequency cutoff; moving to Linux eliminates this
+2. **macOS only** — BlackHole + SwitchAudioSource dependency; needs PulseAudio/PipeWire for Linux
+3. **Same-account conflict** — Bot and host cannot use the same Google account in the same meeting (Meet shows "Switch here" instead of "Join now")
+4. **macOS CoreAudio quality ceiling** — All virtual audio devices on macOS have ~20kHz frequency cutoff; moving to Linux eliminates this
 
 ## Environment
 - macOS only (BlackHole + SwitchAudioSource dependency)

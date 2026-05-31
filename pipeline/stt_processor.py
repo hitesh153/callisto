@@ -13,6 +13,7 @@ def build_stt(
     model: str = "nova-2",
     language: str = "en-US",
     endpointing: int = 200,
+    diarize: bool = True,
 ) -> DeepgramSTTService:
     """
     Return a configured DeepgramSTTService ready to drop into a Pipecat pipeline.
@@ -22,6 +23,7 @@ def build_stt(
       - smart_format: adds punctuation automatically
       - interim_results=False: only fire on final transcripts (avoids duplicate LLM calls)
       - endpointing: ms of silence triggers end-of-utterance (lower = faster response)
+      - diarize: attaches speaker numbers to individual words when available
     """
     settings = DeepgramSTTSettings(
         model=model,
@@ -29,6 +31,7 @@ def build_stt(
         smart_format=True,
         interim_results=False,
         endpointing=endpointing,
+        diarize=diarize,
     )
 
     return DeepgramSTTService(
