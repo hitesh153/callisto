@@ -35,7 +35,7 @@ WORKDIR /app
 COPY requirements-relay.txt requirements.txt ./
 RUN pip install -r requirements-relay.txt \
     && if [ "$WITH_PIPECAT" = "true" ]; then \
-         apt-get update && apt-get install -y --no-install-recommends portaudio19-dev gcc && rm -rf /var/lib/apt/lists/* \
+         apt-get update && apt-get install -y --no-install-recommends portaudio19-dev build-essential && rm -rf /var/lib/apt/lists/* \
          && pip install -r requirements.txt; \
        fi
 
