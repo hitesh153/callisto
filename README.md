@@ -528,3 +528,27 @@ python3.11 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .ve
 
 The bot joins without a Google account, so the host must allow guests and admit it ("Ask to join"). Workspace
 meetings that only allow signed-in or same-domain users end in `error` with a clear message.
+
+### Founder: real Google Meet test (guest)
+
+1. `docker run -d --name callisto --platform linux/amd64 --shm-size=1g -p 127.0.0.1:8765:8765 -e CALLISTO_INTERNAL_KEY=<key> callisto:relay`
+2. Point the platform backend at it (`CALLISTO_URL=http://127.0.0.1:8765`, same `CALLISTO_INTERNAL_KEY`,
+   `PUBLIC_BACKEND_URL=http://host.docker.internal:8000`) and run a local worker (see the platform's
+   `worker/messaging/README.md`, "Send to meeting").
+3. Host a Google Meet that allows guests, click "Send to meeting" on the agent, and admit the bot within
+   `GUEST_ADMISSION_TIMEOUT_SEC` (120 s). Speak English; the bot speaks the translation into the meeting.
+4. Debug screenshots land in the container at `/tmp/callisto_meet_debug_*.png` (`docker cp callisto:/tmp/. ./shots`).
+
+### Render deploy (not done yet; founder decision)
+
+- New **Private Service** (Docker, this repo, branch `feat/livekit-relay`, `Dockerfile`), region = the backend's.
+  A private service is reachable only from your other Render services, so the API is never public. Render builds
+  `linux/amd64`, so Google Chrome is used.
+- Instance with at least 2 GB RAM (Chrome + Xvfb + PulseAudio); one instance, no autoscaling (one meeting at a time).
+  Render has no `--shm-size`; Chrome already runs with `--disable-dev-shm-usage` on Linux.
+- Env: `CALLISTO_INTERNAL_KEY` (generate, 64 hex), `FASTAPI_PORT=8765` (or Render's `PORT`), optional
+  `GUEST_ADMISSION_TIMEOUT_SEC`, `SILENCE_TIMEOUT_SEC`, `MAX_SESSION_SEC`. Never set `STUB_MEET` there.
+- Backend env: `CALLISTO_URL=http://<private-service-host>:8765`, the same `CALLISTO_INTERNAL_KEY`,
+  `PUBLIC_BACKEND_URL=<the backend's own URL reachable from Callisto>`. The worker needs `GOOGLE_API_KEY` and
+  `GEMINI_TRANSLATION_API_VERSION=v1alpha`.
+- Health check path: `/health`.

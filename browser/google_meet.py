@@ -514,6 +514,11 @@ class GoogleMeetDriver:
                 el = page.locator(sel)
                 if await el.is_visible(timeout=1500):
                     await self._debug_screenshot(page, "rejected")
+                    if getattr(self, "_guest", False):
+                        raise GoogleMeetError(
+                            "Google Meet refused the guest ('You can't join this video call'): the meeting code may "
+                            "not exist or the meeting has not started, or the host does not allow guests."
+                        )
                     raise GoogleMeetError(
                         "Meet rejected the bot: 'You can't join this video call'. "
                         "The meeting may require host admission — have the host admit the bot from the People panel, "
