@@ -63,8 +63,8 @@ def test_websocket_needs_the_key(client):
             ws.receive_text()
 
 
-def test_ui_not_served_off_loopback_by_default(client):
-    # FASTAPI_HOST default is 127.0.0.1 locally; the container sets 0.0.0.0. Either way no CORS *.
+def test_no_open_ui_and_no_cors_by_default(client):
+    assert client.get("/ui/").status_code == 404 and client.get("/").status_code == 404
     r = client.options("/join", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
     assert r.headers.get("access-control-allow-origin") is None
 

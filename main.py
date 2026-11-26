@@ -19,10 +19,9 @@ import subprocess
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from config import check_startup_security, get_settings, is_loopback
+from config import check_startup_security, get_settings
 from models.schemas import HealthResponse
 from routers.bot_router import router as bot_router
 from routers.ws_router import router as ws_router
@@ -127,15 +126,9 @@ if _cors:
 app.include_router(bot_router, tags=["Bot"])
 app.include_router(ws_router, tags=["WebSocket"])
 
-# The standalone control panel calls the API without a key, so it is only
-# served when bound to loopback (local development).
-ui_dir = Path(__file__).parent / "ui"
-if ui_dir.exists() and is_loopback(get_settings().fastapi_host):
-    app.mount("/ui", StaticFiles(directory=str(ui_dir), html=True), name="ui")
-
-    @app.get("/", include_in_schema=False)
-    async def root():
-        return FileResponse(str(ui_dir / "index.html"))
+# The old standalone control panel (ui/index.html) calls the API without the
+# internal key, so it is no longer served: drive Callisto from the platform
+# (or curl with X-Internal-Key).
 
 # Dev/test only (STUB_MEET=true): a local page that mimics the Meet lobby, so
 # the full join -> relay path runs without meet.google.com. Public static files.

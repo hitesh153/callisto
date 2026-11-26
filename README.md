@@ -518,6 +518,9 @@ into the room is heard on `callisto_output.monitor`; that tone does not leak int
 ("Ask to join" → "Asking to be let in…" → "Leave call") and plays English speech, so the whole join → relay →
 callback path runs without a real meeting.
 
+The old control panel (`/ui`) is not served in this branch: every route needs the internal key and the page does
+not send one.
+
 ### Unit tests
 
 ```bash
