@@ -5,9 +5,23 @@ Platform-aware defaults for macOS and Linux.
 """
 import platform
 from functools import lru_cache
+from typing import Literal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _IS_MAC = platform.system() == "Darwin"
+
+DEFAULT_INTERNAL_KEY = "change-me-callisto-internal-key"
+_INSECURE_PREFIXES = ("change-me", "default", "your-")
+
+
+def is_loopback(host: str) -> bool:
+    return (host or "").strip().lower() in ("127.0.0.1", "localhost", "::1")
+
+
+def insecure_key(key: str) -> bool:
+    key = key or ""
+    return len(key) < 32 or key.lower().startswith(_INSECURE_PREFIXES)
 
 
 class Settings(BaseSettings):
@@ -18,12 +32,40 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # === LLM: OpenAI ===
-    openai_api_key: str
+    # === Pipeline ===
+    # "relay" (default): meeting audio <-> a LiveKit room; all agent logic lives
+    # in the platform worker, so no AI keys are needed here.
+    # "pipecat": the original local VAD -> STT -> LLM -> TTS pipeline (needs the
+    # keys below and the full requirements.txt).
+    pipeline_mode: Literal["relay", "pipecat"] = "relay"
+
+    # === Service auth ===
+    # Every route except /health requires X-Internal-Key. A weak/default key is
+    # refused at startup unless the server binds to loopback only.
+    callisto_internal_key: str = DEFAULT_INTERNAL_KEY
+
+    # === LiveKit relay ===
+    livekit_url: str = ""                 # default when /join does not pass one
+    relay_sample_rate: int = 48000
+    relay_track_name: str = "meeting-audio"
+    # PulseAudio *names* (not descriptions) used by relay mode.
+    pulse_meeting_sink: str = "callisto_input"    # Chrome plays the meeting here
+    pulse_bot_sink: str = "callisto_output"       # relay writes agent audio here
+    pulse_bot_source: str = "callisto_mic"        # = callisto_output.monitor, Chrome's mic
+
+    # === Guest join ===
+    guest_admission_timeout_sec: int = 120   # wait for the host to admit the bot
+    max_session_sec: int = 3 * 3600          # hard cap per meeting session
+    # Dev/test only: Chrome is sent to a local stub page that mimics the Meet
+    # lobby instead of meet.google.com (the requested URL is still validated).
+    stub_meet: bool = False
+
+    # === LLM: OpenAI (pipecat mode only) ===
+    openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
 
     # === STT: Deepgram ===
-    deepgram_api_key: str
+    deepgram_api_key: str = ""
     deepgram_model: str = "nova-2"
     deepgram_language: str = "en-US"
     deepgram_endpointing: int = 200  # ms of silence to finalize utterance
@@ -89,6 +131,18 @@ class Settings(BaseSettings):
     fastapi_port: int = 8765
     max_concurrent_sessions: int = 1
     silence_timeout_sec: int = 300  # auto-leave after 5min of silence
+
+
+def check_startup_security(settings: "Settings") -> None:
+    """Refuse a weak internal key (or the stub page) unless bound to loopback."""
+    loopback = is_loopback(settings.fastapi_host)
+    if insecure_key(settings.callisto_internal_key) and not loopback:
+        raise RuntimeError(
+            f"CALLISTO_INTERNAL_KEY is missing/weak but FASTAPI_HOST={settings.fastapi_host} is not loopback; "
+            "set a random key of at least 32 characters (e.g. `openssl rand -hex 32`)."
+        )
+    if settings.pipeline_mode == "pipecat" and not (settings.openai_api_key and settings.deepgram_api_key):
+        raise RuntimeError("PIPELINE_MODE=pipecat needs OPENAI_API_KEY and DEEPGRAM_API_KEY")
 
 
 @lru_cache

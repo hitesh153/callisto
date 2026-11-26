@@ -11,6 +11,7 @@ import os
 import platform
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from playwright.async_api import (
@@ -36,8 +37,10 @@ CHROME_ARGS = [
     "--disable-infobars",
     "--disable-notifications",
     "--autoplay-policy=no-user-gesture-required",
-    # Auto-grant mic + camera so Meet doesn't show a permission dialog
-    *(["--use-fake-ui-for-media-stream"] if IS_MAC else []),
+    # Auto-grant mic + camera so Meet doesn't show a permission dialog. Real
+    # devices are still used (PulseAudio callisto_mic on Linux); only the
+    # permission prompt is faked.
+    "--use-fake-ui-for-media-stream",
     # Disable hardware-accelerated video encoding (stability on headless infra)
     "--disable-accelerated-video-encode",
     # Disable WebRTC audio processing — prevents Chrome from treating TTS as noise
@@ -56,6 +59,15 @@ if IS_LINUX:
         "--disable-software-rasterizer",
         "--disable-dev-shm-usage",
     ])
+
+
+def make_guest_profile_dir() -> str:
+    """A fresh, empty profile for one guest session (removed by the caller)."""
+    return tempfile.mkdtemp(prefix="callisto-guest-")
+
+
+def remove_profile_dir(path: str) -> None:
+    shutil.rmtree(path, ignore_errors=True)
 
 
 async def launch_browser(

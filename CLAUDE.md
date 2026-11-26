@@ -1,5 +1,13 @@
 # Callisto — AI Meeting Bot for Google Meet
 
+## Relay mode (feat/livekit-relay)
+Default `PIPELINE_MODE=relay`: `pipeline/relay_session.py` runs browser launch + guest Meet join, then
+`pipeline/livekit_relay.py` bridges PulseAudio (`callisto_input.monitor` → track `meeting-audio`; remote audio
+tracks → `callisto_output` → `callisto_mic`) with a LiveKit room. No AI keys, no PyAudio, no Pipecat imports
+(Pipecat is lazy-imported only for `PIPELINE_MODE=pipecat`). Auth: `auth.py` (`X-Internal-Key`, every route but
+`/health`); weak keys refused off loopback (`config.check_startup_security`). URLs: `meet_url.py`. Docker:
+`Dockerfile`, `docker/entrypoint.sh`. Tests: `pytest` in `tests/`; selftests in `scripts/*_selftest.py`.
+
 ## Overview
 Self-hosted AI meeting bot that joins Google Meet calls via browser automation (Playwright), captures meeting audio through BlackHole virtual audio devices (macOS), processes speech through a Pipecat voice pipeline (VAD → STT → LLM → TTS), and injects bot responses back into the meeting.
 

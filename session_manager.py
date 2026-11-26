@@ -12,14 +12,17 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
+import httpx
 from fastapi import WebSocket
-from pipecat.frames.frames import InterruptionFrame
 
 from models.schemas import SessionStatus, SessionStatusLiteral, TranscriptEntry
 
 if TYPE_CHECKING:
     from browser.google_meet import GoogleMeetDriver
     from pipecat.pipeline.task import PipelineTask
+
+TERMINAL_STATUSES = ("ended", "error")
+CALLBACK_TIMEOUT_SEC = 10.0
 
 logger = logging.getLogger(__name__)
 
@@ -59,17 +62,92 @@ class BotSession:
 
     error_message: Optional[str] = None
 
+    # Relay mode (LiveKit) + status callbacks
+    livekit_url: Optional[str] = field(default=None, repr=False)
+    livekit_token: Optional[str] = field(default=None, repr=False)
+    callback_url: Optional[str] = field(default=None, repr=False)
+    callback_secret: Optional[str] = field(default=None, repr=False)
+    guest: bool = True
+    _callback_queue: Optional[asyncio.Queue] = field(default=None, repr=False)
+    _callback_task: Optional[asyncio.Task] = field(default=None, repr=False)
+    _last_status_set: Optional[str] = field(default=None, repr=False)
+
     # ------------------------------------------------------------------
     # Helpers called from the pipeline (not async — called from callbacks)
     # ------------------------------------------------------------------
 
     def update_status(self, status: SessionStatusLiteral) -> None:
+        if self.status in TERMINAL_STATUSES:
+            return  # ended/error are final: never reopened, never reported twice
+        if status == self._last_status_set:
+            return  # same status again (e.g. "leaving" from /leave and the run loop)
+        self._last_status_set = status
         self.status = status
         logger.info("Session %s → %s", self.session_id, status)
+        self._queue_callback()
+
+    def mark_audio(self) -> None:
+        """Meeting audio was heard (relay energy or a transcript): resets the silence timer."""
+        try:
+            self.last_audio_at = asyncio.get_running_loop().time()
+        except RuntimeError:
+            pass
+
+    # ------------------------------------------------------------------
+    # Status callbacks: posted in order by one task per session, so a status
+    # set from sync code still reaches the platform, and `ended` is not lost
+    # when the run task is cancelled.
+    # ------------------------------------------------------------------
+
+    def _queue_callback(self) -> None:
+        if not self.callback_url:
+            return
+        payload = {
+            "session_id": self.session_id,
+            "status": self.status,
+            "error_message": self.error_message,
+            "participant_count": self.participant_count,
+        }
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if self._callback_queue is None:
+            self._callback_queue = asyncio.Queue()
+            self._callback_task = loop.create_task(self._callback_sender())
+        self._callback_queue.put_nowait(payload)
+
+    async def _callback_sender(self) -> None:
+        assert self._callback_queue is not None
+        headers = {"X-Callisto-Secret": self.callback_secret or ""}
+        async with httpx.AsyncClient(timeout=CALLBACK_TIMEOUT_SEC) as client:
+            while True:
+                payload = await self._callback_queue.get()
+                for attempt in range(3):
+                    try:
+                        r = await client.post(self.callback_url, json=payload, headers=headers)
+                        logger.info("Session %s callback %s -> HTTP %s", self.session_id, payload["status"], r.status_code)
+                        if r.status_code < 500:
+                            break
+                    except Exception as e:
+                        logger.warning("Session %s callback %s failed: %s", self.session_id, payload["status"], e)
+                    await asyncio.sleep(0.5 * (attempt + 1))
+                self._callback_queue.task_done()
+
+    async def flush_callbacks(self, timeout: float = 15.0) -> None:
+        """Wait until every queued callback was posted (or gave up), then stop the sender."""
+        if self._callback_queue is None:
+            return
+        try:
+            await asyncio.wait_for(self._callback_queue.join(), timeout=timeout)
+        except asyncio.TimeoutError:
+            logger.warning("Session %s: callbacks not drained within %ss", self.session_id, timeout)
+        if self._callback_task and not self._callback_task.done():
+            self._callback_task.cancel()
 
     def append_transcript(self, entry: TranscriptEntry) -> None:
         self.transcript.append(entry)
-        self.last_audio_at = asyncio.get_event_loop().time()
+        self.mark_audio()
         # Broadcast to all connected WebSocket clients (fire-and-forget)
         for ws in list(self.ws_clients):
             asyncio.create_task(self._send_to_ws(ws, entry))
@@ -81,7 +159,9 @@ class BotSession:
             self.ws_clients.discard(ws)
 
     async def set_error(self, message: str) -> None:
-        self.error_message = message
+        if self.status in TERMINAL_STATUSES:
+            return
+        self.error_message = (message or "")[:500]
         self.update_status("error")
         logger.error("Session %s error: %s", self.session_id, message)
 
@@ -115,7 +195,7 @@ class BotSession:
 
     async def set_muted(self, muted: bool) -> SessionStatus:
         async with self.control_lock:
-            if self.status in ("joining", "leaving", "ended", "error"):
+            if self.status in ("joining", "waiting_admission", "leaving", "ended", "error"):
                 raise SessionNotControllableError(
                     f"Session '{self.session_id}' is not controllable while {self.status}"
                 )
@@ -131,6 +211,8 @@ class BotSession:
                     self.is_muted = await self.meet_driver.unmute_microphone()
 
                 if muted and self.pipeline_task:
+                    from pipecat.frames.frames import InterruptionFrame  # pipecat mode only
+
                     await self.pipeline_task.queue_frame(InterruptionFrame())
                     if self.status == "speaking":
                         self.update_status("listening")
@@ -176,6 +258,7 @@ class SessionManager:
         persona_name: str,
         system_prompt: Optional[str] = None,
         context: Optional[str] = None,
+        **relay: object,
     ) -> BotSession:
         async with self._lock:
             active = [s for s in self._sessions.values() if s.status not in ("ended", "error")]
@@ -192,6 +275,7 @@ class SessionManager:
                 persona_name=persona_name,
                 system_prompt=system_prompt,
                 context=context,
+                **relay,
             )
             self._sessions[session_id] = session
             logger.info("Created session %s for %s", session_id, meeting_url)
@@ -211,16 +295,23 @@ class SessionManager:
         if not session:
             return False
 
-        session.update_status("leaving")
+        if session.status not in TERMINAL_STATUSES:
+            session.update_status("leaving")
         session.stop_event.set()
 
         if session.task and not session.task.done():
             # Give the pipeline 10s to clean up gracefully
             try:
-                await asyncio.wait_for(session.task, timeout=10)
+                await asyncio.wait_for(asyncio.shield(session.task), timeout=10)
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 session.task.cancel()
-
+                try:
+                    await asyncio.wait_for(session.task, timeout=5)
+                except BaseException:
+                    pass
+        # Whatever happened inside, the platform hears a terminal status.
+        session.update_status("ended")
+        await session.flush_callbacks()
         return True
 
     def get_all_statuses(self) -> list[SessionStatus]:

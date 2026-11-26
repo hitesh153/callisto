@@ -13,6 +13,7 @@ import logging
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Request
 
+from auth import websocket_key_ok
 from session_manager import SessionManager
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,10 @@ async def transcript_websocket(
     # Manually get session manager from app state since WS endpoints
     # don't support Depends() the same way HTTP endpoints do
     sm: SessionManager = websocket.app.state.session_manager
+
+    if not websocket_key_ok(websocket):
+        await websocket.close(code=1008, reason="Invalid internal key")
+        return
 
     session = await sm.get_session(session_id)
     if not session:

@@ -9,18 +9,31 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from auth import require_internal_key
 from config import get_settings
+from meet_url import InvalidMeetingUrl, canonical_meet_url
 from models.schemas import (
     JoinRequest,
     JoinResponse,
     LeaveRequest,
     SessionStatus,
 )
-from pipeline.bot_pipeline import run_bot_session
 from session_manager import SessionControlError, SessionManager, SessionNotControllableError
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+# Every route here needs X-Internal-Key (only /health in main.py is open).
+router = APIRouter(dependencies=[Depends(require_internal_key)])
+
+
+def _runner(mode: str):
+    """The session coroutine for the configured pipeline (Pipecat imported lazily)."""
+    if mode == "pipecat":
+        from pipeline.bot_pipeline import run_bot_session  # needs requirements.txt (Pipecat, PyAudio)
+
+        return run_bot_session
+    from pipeline.relay_session import run_relay_session
+
+    return run_relay_session
 
 
 def get_session_manager(request: Request) -> SessionManager:
@@ -41,19 +54,43 @@ async def join_meeting(
     Returns a session_id immediately; the bot joins asynchronously.
     """
     settings = get_settings()
+    try:
+        meeting_url = canonical_meet_url(body.meeting_url)
+    except InvalidMeetingUrl as e:
+        raise HTTPException(status_code=422, detail=str(e))
 
+    relay = {}
+    if settings.pipeline_mode == "relay":
+        if not body.livekit_token or not (body.livekit_url or settings.livekit_url):
+            raise HTTPException(status_code=422, detail="relay mode needs livekit_url and livekit_token")
+        if body.callback_url and not body.callback_url.startswith(("http://", "https://")):
+            raise HTTPException(status_code=422, detail="callback_url must be http(s)")
+        relay = {
+            "livekit_url": body.livekit_url or settings.livekit_url,
+            "livekit_token": body.livekit_token,
+            "callback_url": body.callback_url,
+            "callback_secret": body.callback_secret,
+            "guest": body.guest,
+        }
+    try:
+        runner = _runner(settings.pipeline_mode)
+    except ImportError as e:
+        raise HTTPException(status_code=500, detail=f"pipeline '{settings.pipeline_mode}' is not installed: {e}")
+
+    name = (body.persona_name or settings.bot_persona_name).strip()[:60] or settings.bot_persona_name
     try:
         session = await sm.create_session(
-            meeting_url=str(body.meeting_url),
-            persona_name=body.persona_name or settings.bot_persona_name,
+            meeting_url=meeting_url,
+            persona_name=name,
             system_prompt=body.system_prompt,
             context=body.context,
+            **relay,
         )
     except RuntimeError as e:
         raise HTTPException(status_code=429, detail=str(e))
 
     # Fire-and-forget: pipeline runs in background task
-    session.task = asyncio.create_task(run_bot_session(session))
+    session.task = asyncio.create_task(runner(session))
 
     logger.info("Session %s dispatched", session.session_id)
     return JoinResponse(session_id=session.session_id, status="joining")

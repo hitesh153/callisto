@@ -14,13 +14,15 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import os
+import subprocess
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from audio.device_finder import find_blackhole_device_pair, BlackHoleNotFoundError
-from config import get_settings
+from config import check_startup_security, get_settings, is_loopback
 from models.schemas import HealthResponse
 from routers.bot_router import router as bot_router
 from routers.ws_router import router as ws_router
@@ -38,6 +40,29 @@ logging.basicConfig(
 logger = logging.getLogger("callisto")
 
 
+def audio_devices_ok(settings) -> bool:
+    """Relay mode: the PulseAudio sinks/source exist. Pipecat mode: PyAudio finds BlackHole/pulse."""
+    if settings.pipeline_mode == "relay":
+        try:
+            sinks = subprocess.run(["pactl", "list", "short", "sinks"], capture_output=True, text=True, timeout=5).stdout
+            sources = subprocess.run(["pactl", "list", "short", "sources"], capture_output=True, text=True, timeout=5).stdout
+        except Exception:
+            return False
+        names = {line.split("\t")[1] for line in (sinks + sources).splitlines() if "\t" in line}
+        return {settings.pulse_meeting_sink, settings.pulse_bot_sink, settings.pulse_bot_source} <= names
+    try:
+        from audio.device_finder import find_blackhole_device_pair  # imports PyAudio
+
+        find_blackhole_device_pair(
+            input_device_name=settings.blackhole_input_device_name,
+            output_device_name=settings.blackhole_output_device_name,
+        )
+        return True
+    except Exception as e:
+        logger.warning("Audio devices: %s", e)
+        return False
+
+
 # ---------------------------------------------------------------------------
 # Lifespan (startup / shutdown)
 # ---------------------------------------------------------------------------
@@ -50,22 +75,14 @@ async def lifespan(app: FastAPI):
     logger.info("  Callisto is starting up")
     logger.info("═" * 60)
 
-    # Validate BlackHole devices are available (dual-device setup)
-    try:
-        bh = find_blackhole_device_pair(
-            input_device_name=settings.blackhole_input_device_name,
-            output_device_name=settings.blackhole_output_device_name,
-        )
-        app.state.blackhole_ok = True
-        logger.info(
-            "✓ BlackHole found — input: %d (%s), output: %d (%s)",
-            bh["input_index"], settings.blackhole_input_device_name,
-            bh["output_index"], settings.blackhole_output_device_name,
-        )
-    except BlackHoleNotFoundError as e:
-        app.state.blackhole_ok = False
-        logger.warning("✗ BlackHole not found: %s", e)
-        logger.warning("  The service will start but bots cannot join meetings.")
+    check_startup_security(settings)  # weak key off loopback -> refuse to start
+    logger.info("  pipeline_mode=%s stub_meet=%s", settings.pipeline_mode, settings.stub_meet)
+
+    app.state.blackhole_ok = audio_devices_ok(settings)
+    if app.state.blackhole_ok:
+        logger.info("✓ Virtual audio devices found")
+    else:
+        logger.warning("✗ Virtual audio devices not found — the service will start but bots cannot join meetings.")
 
     # Create the session manager
     app.state.session_manager = SessionManager(max_sessions=settings.max_concurrent_sessions)
@@ -92,14 +109,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Allow requests from the browser (both local and any frontend)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Server-to-server API: no browser origins unless CALLISTO_CORS_ORIGINS lists them.
+_cors = [o.strip() for o in os.getenv("CALLISTO_CORS_ORIGINS", "").split(",") if o.strip()]
+if _cors:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors,
+        allow_credentials=False,
+        allow_methods=["GET", "POST"],
+        allow_headers=["X-Internal-Key", "Content-Type"],
+    )
 
 # ---------------------------------------------------------------------------
 # Routes
@@ -108,26 +127,32 @@ app.add_middleware(
 app.include_router(bot_router, tags=["Bot"])
 app.include_router(ws_router, tags=["WebSocket"])
 
-# Serve the standalone control panel UI
+# The standalone control panel calls the API without a key, so it is only
+# served when bound to loopback (local development).
 ui_dir = Path(__file__).parent / "ui"
-if ui_dir.exists():
+if ui_dir.exists() and is_loopback(get_settings().fastapi_host):
     app.mount("/ui", StaticFiles(directory=str(ui_dir), html=True), name="ui")
 
+    @app.get("/", include_in_schema=False)
+    async def root():
+        return FileResponse(str(ui_dir / "index.html"))
 
-@app.get("/", include_in_schema=False)
-async def root():
-    """Redirect root to the control panel."""
-    return FileResponse(str(ui_dir / "index.html"))
+# Dev/test only (STUB_MEET=true): a local page that mimics the Meet lobby, so
+# the full join -> relay path runs without meet.google.com. Public static files.
+stub_dir = Path(__file__).parent / "ui" / "stub"
+if get_settings().stub_meet and stub_dir.exists():
+    app.mount("/stub", StaticFiles(directory=str(stub_dir), html=True), name="stub")
 
 
 @app.get("/health", response_model=HealthResponse, tags=["System"])
 async def health():
-    """Check service health, BlackHole status, and active session count."""
+    """Service health, virtual audio devices, and active session count (no auth)."""
     settings = get_settings()
     sm: SessionManager = app.state.session_manager
     return HealthResponse(
         status="ok",
-        blackhole="found" if getattr(app.state, "blackhole_ok", False) else "not_found",
+        pipeline_mode=settings.pipeline_mode,
+        audio_devices="found" if getattr(app.state, "blackhole_ok", False) else "not_found",
         active_sessions=sm.active_count,
         max_sessions=settings.max_concurrent_sessions,
     )

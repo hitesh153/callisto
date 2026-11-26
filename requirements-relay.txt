@@ -1,0 +1,13 @@
+# Relay mode (default): browser + PulseAudio <-> LiveKit room. No AI keys, no PyAudio, no Pipecat.
+fastapi==0.118.0
+uvicorn[standard]==0.37.0
+pydantic==2.11.9
+pydantic-settings==2.11.0
+python-dotenv==1.1.1
+playwright==1.55.0
+playwright-stealth==2.0.0
+numpy==2.2.6
+httpx==0.28.1
+livekit==1.2.1
+livekit-api==1.2.3
+aiofiles==24.1.0

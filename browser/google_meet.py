@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-from typing import Optional
+from typing import Callable, Optional
 
 from playwright._impl._errors import TargetClosedError
 from playwright.async_api import BrowserContext, Page, TimeoutError as PlaywrightTimeout
@@ -45,7 +45,25 @@ class GoogleMeetDriver:
     # Join
     # ------------------------------------------------------------------
 
-    async def join(self, url: str, bot_name: str) -> None:
+    async def join(
+        self,
+        url: str,
+        bot_name: str,
+        *,
+        guest: bool = False,
+        admission_timeout_sec: int = 120,
+        on_waiting: Optional[Callable[[], None]] = None,
+        navigate_url: Optional[str] = None,
+    ) -> None:
+        """Open `url` (or `navigate_url`, the local stub in test mode), set the
+        name, click join, and return only once inside the call.
+
+        Raises GoogleMeetError on a sign-in wall, a rejection, or when the host
+        does not admit the bot within `admission_timeout_sec` (never assumes
+        it got in)."""
+        self._guest = guest
+        self._admission_timeout_sec = admission_timeout_sec
+        self._on_waiting = on_waiting
         self._page = await self._context.new_page()
         page = self._page
         page.on("console", lambda msg: logger.info("[meet.console] %s", msg.text))
@@ -422,9 +440,10 @@ class GoogleMeetDriver:
         """)
         logger.info("Injected audio + WebRTC quality overrides (pre-navigation)")
 
-        logger.info("Navigating to Meet: %s", url)
+        target = navigate_url or url
+        logger.info("Navigating to Meet: %s", target)
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=JOIN_TIMEOUT_MS)
+            await page.goto(target, wait_until="domcontentloaded", timeout=JOIN_TIMEOUT_MS)
         except Exception as e:
             await self._debug_screenshot(page, "after_goto")
             raise GoogleMeetError(f"Failed to load Meet URL: {e}")
@@ -437,6 +456,11 @@ class GoogleMeetDriver:
         logger.info("Current URL after navigation: %s", current_url)
         if "accounts.google.com" in current_url:
             await self._debug_screenshot(page, "signin_redirect")
+            if guest:
+                raise GoogleMeetError(
+                    "This meeting requires a signed-in Google account; guests cannot join it. "
+                    "The host must allow guests (people without a Google account / outside the organisation)."
+                )
             raise GoogleMeetError(
                 "Redirected to Google sign-in. "
                 "Open Chrome manually at chrome_profile/, sign into a Google account, then retry."
@@ -455,9 +479,7 @@ class GoogleMeetDriver:
         await self._set_display_name(page, bot_name)
         await self._configure_av(page)
         await self._click_join(page)
-        # Give Meet time to transition out of the lobby
-        await asyncio.sleep(4)
-        await self._wait_for_room(page)
+        await self._wait_for_admission(page)
 
         logger.info("Bot '%s' successfully joined the meeting", bot_name)
 
@@ -723,6 +745,76 @@ class GoogleMeetDriver:
         raise GoogleMeetError(
             "Could not find Join button — debug screenshot saved to "
             + DEBUG_SCREENSHOT_PATH
+        )
+
+    ROOM_SELECTORS = (
+        "button[aria-label='Leave call']",
+        "button[aria-label*='Leave call']",
+        "button[jsname='x8esHd']",
+    )
+    WAITING_SELECTORS = (
+        "text=Asking to be let in",
+        "text=Asking to join",
+        "text=Please wait until a meeting host brings you into the call",
+        "text=someone in the call lets you in",
+    )
+    DENIED_SELECTORS = (
+        "text=denied your request to join",
+        "text=No one responded to your request",
+        "text=You can't join this call",
+        "text=You can't join this video call",
+        "text=You've been removed",
+        "text=not allowed to join",
+    )
+
+    async def _any_visible(self, page: Page, selectors) -> Optional[str]:
+        for sel in selectors:
+            try:
+                if await page.locator(sel).first.is_visible(timeout=200):
+                    return sel
+            except TargetClosedError:
+                raise
+            except Exception:
+                continue
+        return None
+
+    async def _wait_for_admission(self, page: Page) -> None:
+        """One combined wait: in the room -> return; denied, sign-in wall,
+        closed page or timeout -> GoogleMeetError. "Asking to be let in" fires
+        `on_waiting` once and keeps waiting."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(10, int(getattr(self, "_admission_timeout_sec", 120)))
+        waiting_reported = False
+        while loop.time() < deadline:
+            try:
+                if page.is_closed():
+                    raise GoogleMeetError("Browser page closed while joining")
+                if "accounts.google.com" in page.url:
+                    await self._debug_screenshot(page, "signin_redirect")
+                    raise GoogleMeetError(
+                        "This meeting requires a signed-in Google account; guests cannot join it."
+                    )
+                sel = await self._any_visible(page, self.ROOM_SELECTORS)
+                if sel:
+                    logger.info("Meeting room confirmed via: %s", sel)
+                    return
+                sel = await self._any_visible(page, self.DENIED_SELECTORS)
+                if sel:
+                    await self._debug_screenshot(page, "denied")
+                    raise GoogleMeetError(f"The bot was not let into the meeting ({sel[5:]})")
+                if not waiting_reported and await self._any_visible(page, self.WAITING_SELECTORS):
+                    waiting_reported = True
+                    logger.info("Asking to join; waiting up to %ss for the host", int(deadline - loop.time()))
+                    cb = getattr(self, "_on_waiting", None)
+                    if cb:
+                        cb()
+            except TargetClosedError:
+                raise GoogleMeetError("Browser page closed while joining")
+            await asyncio.sleep(1)
+        await self._debug_screenshot(page, "admission_timeout")
+        raise GoogleMeetError(
+            "The host did not admit the bot in time" if waiting_reported
+            else "Could not confirm the bot entered the meeting"
         )
 
     async def _wait_for_room(self, page: Page) -> None:

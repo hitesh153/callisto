@@ -1,5 +1,11 @@
 # Callisto - AI Meeting Bot for Google Meet
 
+> **Relay mode (branch `feat/livekit-relay`, default).** Callisto is now a thin meeting
+> connector for the Converscient platform: it joins Google Meet **as a guest** in Chrome
+> (Xvfb + PulseAudio, in Docker) and relays meeting audio both ways into a LiveKit room.
+> All agent logic (e.g. live translation) runs in the platform worker. The Pipecat pipeline
+> below is still available with `PIPELINE_MODE=pipecat`. See [Relay mode](#relay-mode-docker).
+
 Self-hosted AI bot that joins Google Meet calls, listens to the conversation, and responds with voice. Built on Playwright browser automation, Pipecat voice pipeline, and BlackHole virtual audio routing on macOS.
 
 ## How It Works
@@ -455,3 +461,70 @@ SwitchAudioSource -s "MacBook Pro Microphone" -t input
 ## License
 
 Private / Internal
+
+
+## Relay mode (Docker)
+
+```
+Google Meet (Chrome, guest) --plays--> callisto_input --parec--> track "meeting-audio" --> LiveKit room
+Google Meet mic <-- callisto_mic (= callisto_output.monitor) <--pacat-- every remote audio track <--+
+                                                                         (e.g. the platform's translation)
+```
+
+Build and run (amd64 = Render / VPS; on Apple Silicon this runs under emulation and works, just slower):
+
+```bash
+docker build --platform linux/amd64 -t callisto:relay .
+docker run -d --name callisto --platform linux/amd64 --shm-size=1g \
+  -p 127.0.0.1:8765:8765 -e CALLISTO_INTERNAL_KEY=$(openssl rand -hex 32) callisto:relay
+curl 127.0.0.1:8765/health
+```
+
+Fallback browser for arm64 hosts (Playwright Chromium, native): `docker build --build-arg BROWSER=chromium -t callisto:relay-arm64 .`
+Legacy Pipecat pipeline in the image: `--build-arg WITH_PIPECAT=true` and `-e PIPELINE_MODE=pipecat` (+ its API keys).
+
+`docker/entrypoint.sh` replaces the systemd units of `scripts/setup_linux.sh`: it starts PulseAudio, loads
+`callisto_output`, `callisto_mic`, `callisto_input`, sets the defaults (sink `callisto_input`, source `callisto_mic`),
+starts `Xvfb :99`, then `uvicorn main:app`.
+
+### HTTP contract (all but `/health` need `X-Internal-Key`)
+
+| Route | Body / result |
+|---|---|
+| `POST /join` | `{meeting_url, persona_name?, livekit_url, livekit_token, callback_url?, callback_secret?, guest=true}` → `{session_id, status:"joining"}`. `meeting_url` must be `https://meet.google.com/abc-defg-hij` (rebuilt from the code; anything else is 422). One session at a time (429). |
+| `POST /leave` | `{session_id}` |
+| `GET /status/{id}`, `GET /sessions` | session status |
+| `GET /health` | `{status, pipeline_mode, audio_devices, active_sessions, max_sessions}` (no auth) |
+
+Status flow: `joining → waiting_admission → in_meeting → leaving → ended`, or `error` (sign-in wall, host denied,
+not admitted within `GUEST_ADMISSION_TIMEOUT_SEC`, LiveKit failure). Every change is POSTed to `callback_url` as
+`{session_id, status, error_message, participant_count}` with header `X-Callisto-Secret`; `ended`/`error` are final.
+The session leaves on meeting end, the LiveKit room closing, `SILENCE_TIMEOUT_SEC` without meeting/agent audio, or
+`MAX_SESSION_SEC`.
+
+### Selftests (inside the container)
+
+```bash
+docker exec -e LIVEKIT_URL -e LIVEKIT_API_KEY -e LIVEKIT_API_SECRET callisto python scripts/relay_selftest.py
+docker exec callisto python scripts/browser_audio_selftest.py
+```
+
+`relay_selftest.py` (no browser): a WAV into `callisto_input` reaches a second LiveKit participant; a tone published
+into the room is heard on `callisto_output.monitor`; that tone does not leak into `callisto_input.monitor`.
+`browser_audio_selftest.py`: Chrome's output lands on `callisto_input`, and Chrome's `getUserMedia` mic hears
+`callisto_output`.
+
+`STUB_MEET=true` (dev only) sends Chrome to `ui/stub/meet.html`, a local page that mimics the Meet lobby
+("Ask to join" → "Asking to be let in…" → "Leave call") and plays English speech, so the whole join → relay →
+callback path runs without a real meeting.
+
+### Unit tests
+
+```bash
+python3.11 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/python -m pytest -q
+```
+
+### Real Google Meet (guest)
+
+The bot joins without a Google account, so the host must allow guests and admit it ("Ask to join"). Workspace
+meetings that only allow signed-in or same-domain users end in `error` with a clear message.
