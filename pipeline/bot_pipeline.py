@@ -51,7 +51,6 @@ from pipecat.frames.frames import (
     LLMFullResponseStartFrame,
     LLMRunFrame,
     LLMTextFrame,
-    LLMMessagesFrame,
     OutputAudioRawFrame,
     TTSAudioRawFrame,
     TTSStartedFrame,
@@ -59,15 +58,19 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
-from pipecat.pipeline.runner import PipelineRunner
-from pipecat.pipeline.task import PipelineTask, PipelineParams
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.audio.vad_processor import VADProcessor
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.aggregators.llm_response import LLMFullResponseAggregator
-from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
-from pipecat.processors.aggregators.openai_llm_context import OpenAILLMContext, OpenAILLMContextFrame
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import (
+    LLMContextAggregatorPair,
+    LLMUserAggregatorParams,
+)
 from pipecat.services.openai.llm import OpenAILLMService
+from pipecat.turns.user_mute import AlwaysUserMuteStrategy
 from pipecat.transports.local.audio import LocalAudioTransport, LocalAudioTransportParams
+from pipecat.workers.runner import WorkerRunner
 
 if TYPE_CHECKING:
     from session_manager import BotSession
@@ -205,8 +208,6 @@ class MutedLLMRequestGate(FrameProcessor):
 
         blocked_frames = (
             LLMContextFrame,
-            OpenAILLMContextFrame,
-            LLMMessagesFrame,
             LLMRunFrame,
         )
         if direction == FrameDirection.DOWNSTREAM and self._session.is_muted and isinstance(frame, blocked_frames):
@@ -408,18 +409,26 @@ async def run_bot_session(session: "BotSession") -> None:
             # per-sentence as tokens arrive (no more 1-3s wait for full response)
             llm = OpenAILLMService(
                 api_key=settings.openai_api_key,
-                model=settings.openai_model,
                 settings=OpenAILLMService.Settings(
+                    model=settings.openai_model,
                     max_completion_tokens=256,
                 ),
             )
 
             # Context management — handles conversation history automatically
-            llm_context = OpenAILLMContext(
+            llm_context = LLMContext(
                 messages=[{"role": "system", "content": system_prompt}],
             )
-            llm_context.set_llm_adapter(llm.get_llm_adapter())
-            context_aggregator = LLMContextAggregatorPair(llm_context)
+            # AlwaysUserMuteStrategy drops user input while the bot speaks, so
+            # the bot never hears / re-processes its own speech and cannot be
+            # interrupted (replaces PipelineParams(allow_interruptions=False),
+            # which pipecat 1.x no longer has).
+            context_aggregator = LLMContextAggregatorPair(
+                llm_context,
+                user_params=LLMUserAggregatorParams(
+                    user_mute_strategies=[AlwaysUserMuteStrategy()],
+                ),
+            )
 
             async def on_avatar_speaking_change(speaking: bool) -> None:
                 await meet.set_avatar_speaking(speaking)
@@ -499,14 +508,11 @@ async def run_bot_session(session: "BotSession") -> None:
                 context_aggregator.assistant(),
             ])
 
-            # allow_interruptions=False mutes STT while TTS plays, preventing
-            # the bot from hearing and re-processing its own speech output
-            task = PipelineTask(
-                pipeline,
-                params=PipelineParams(allow_interruptions=False),
-            )
+            # Self-hearing / interruption protection lives in the user
+            # aggregator's AlwaysUserMuteStrategy (see context_aggregator).
+            task = PipelineWorker(pipeline, params=PipelineParams())
             await session.attach_pipeline_task(task)
-            runner = PipelineRunner()
+            runner = WorkerRunner()
 
             # ------------------------------------------------------------------
             # 8. Watchdog: polls for meeting-end and silence timeout

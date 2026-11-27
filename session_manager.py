@@ -19,7 +19,7 @@ from models.schemas import SessionStatus, SessionStatusLiteral, TranscriptEntry
 
 if TYPE_CHECKING:
     from browser.google_meet import GoogleMeetDriver
-    from pipecat.pipeline.task import PipelineTask
+    from pipecat.pipeline.worker import PipelineWorker
 
 TERMINAL_STATUSES = ("ended", "error")
 CALLBACK_TIMEOUT_SEC = 10.0
@@ -50,7 +50,7 @@ class BotSession:
     stop_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     control_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     meet_driver: Optional["GoogleMeetDriver"] = field(default=None, repr=False)
-    pipeline_task: Optional["PipelineTask"] = field(default=None, repr=False)
+    pipeline_task: Optional["PipelineWorker"] = field(default=None, repr=False)
 
     joined_at: Optional[datetime] = None
     participant_count: Optional[int] = None
@@ -173,7 +173,7 @@ class BotSession:
         async with self.control_lock:
             self.meet_driver = None
 
-    async def attach_pipeline_task(self, pipeline_task: "PipelineTask") -> None:
+    async def attach_pipeline_task(self, pipeline_task: "PipelineWorker") -> None:
         async with self.control_lock:
             self.pipeline_task = pipeline_task
 

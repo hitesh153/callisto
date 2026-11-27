@@ -50,12 +50,13 @@ def build_tts(
         from pipecat.services.deepgram.tts import DeepgramTTSService
 
         logger.info("TTS: Deepgram Aura (model=%s, voice=%s, rate=%d)", model, voice_id, sample_rate)
+        # Deepgram Aura selects the model through the voice name (e.g.
+        # "aura-2-thalia-en"); there is no separate model parameter.
         return DeepgramTTSService(
             api_key=api_key,
-            voice=voice_id or "aura-asteria-en",
-            model=model or "aura-2",
             sample_rate=sample_rate,
             encoding="linear16",
+            settings=DeepgramTTSService.Settings(voice=voice_id or "aura-asteria-en"),
         )
     else:
         from pipecat.services.cartesia.tts import CartesiaTTSService
@@ -63,7 +64,6 @@ def build_tts(
         logger.info("TTS: Cartesia (model=%s, voice=%s, rate=%d)", model, voice_id, sample_rate)
         return CartesiaTTSService(
             api_key=api_key,
-            voice_id=voice_id,
-            model=model or "sonic-2",
             sample_rate=sample_rate,
+            settings=CartesiaTTSService.Settings(voice=voice_id, model=model or "sonic-2"),
         )

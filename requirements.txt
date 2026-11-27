@@ -1,29 +1,31 @@
+# Legacy Pipecat pipeline (PIPELINE_MODE=pipecat; Docker: --build-arg WITH_PIPECAT=true).
+# Installed on top of requirements-relay.txt in the image. Python >= 3.12.
+
 # Web framework
-# Note: pydantic pin removed — pipecat-ai 0.0.108 requires pydantic>=2.10.6
-fastapi>=0.115.0
-uvicorn[standard]>=0.32.0
-pydantic>=2.10.6
-pydantic-settings>=2.6.0
-python-dotenv>=1.2.2
+fastapi>=0.165.0
+uvicorn[standard]>=0.54.0
+pydantic>=2.14.4
+pydantic-settings>=2.16.3
+python-dotenv>=1.2.4
 
 # Browser automation
-playwright>=1.65.0
-playwright-stealth>=1.0.6
+playwright>=1.65.2
+playwright-stealth>=2.0.3
 
 # Audio I/O (system-level only, no local models)
 pyaudio>=0.2.14
-numpy>=1.26.0
-soxr>=0.3.0          # Stateful streaming resampler (VHQ) for TTS→BlackHole conversion
+numpy>=2.5.5
+soxr>=1.1.0          # Stateful streaming resampler (VHQ) for TTS→BlackHole conversion
 
-# Voice pipeline
-# - silero: Silero VAD (local, free)
-# - deepgram: Deepgram STT SDK
-# - Cartesia TTS is built into pipecat core (no separate extra needed)
-pipecat-ai[silero,deepgram,elevenlabs]==0.0.108
+# Voice pipeline (pipecat 1.x)
+# - Silero VAD, ElevenLabs and Cartesia TTS are in pipecat core since 1.0 (the old
+#   silero/elevenlabs/cartesia extras no longer exist)
+# - deepgram: Deepgram STT/TTS SDK; local: PyAudio LocalAudioTransport
+pipecat-ai[deepgram,local]==1.17.0
 
-# LLM (used directly, not via pipecat)
-openai>=1.74.0
+# LLM (pipecat-ai 1.17 requires openai<4)
+openai>=3.60.0,<4
 
 # Utilities
-httpx>=0.27.0
-aiofiles>=24.0.0
+httpx>=0.29.0
+aiofiles>=25.1.0
