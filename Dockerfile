@@ -5,7 +5,8 @@
 #   docker build --build-arg WITH_PIPECAT=true ...                              # adds the legacy Pipecat pipeline
 #
 # Run: docker run --shm-size=1g -p 127.0.0.1:8765:8765 -e CALLISTO_INTERNAL_KEY=... callisto:relay
-FROM python:3.11-slim-bookworm
+# Debian 13 trixie: t64 library renames (libasound2 -> libasound2t64); Chrome's .deb resolves them itself.
+FROM python:3.13-slim-trixie
 
 ARG BROWSER=chrome
 ARG WITH_PIPECAT=false
@@ -21,7 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         pulseaudio pulseaudio-utils xvfb xauth \
         ca-certificates curl gnupg fonts-liberation fonts-noto-color-emoji \
         procps tini \
-        libatomic1 \
+        libatomic1 libasound2t64 \
     && rm -rf /var/lib/apt/lists/*
 
 # Google Chrome (amd64 only; Google ships no Linux arm64 build).
