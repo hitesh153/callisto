@@ -4,10 +4,10 @@ fastapi>=0.115.0
 uvicorn[standard]>=0.32.0
 pydantic>=2.10.6
 pydantic-settings>=2.6.0
-python-dotenv>=1.0.0
+python-dotenv>=1.2.2
 
 # Browser automation
-playwright>=1.48.0
+playwright>=1.65.0
 playwright-stealth>=1.0.6
 
 # Audio I/O (system-level only, no local models)
