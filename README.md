@@ -518,6 +518,9 @@ into the room is heard on `callisto_output.monitor`; that tone does not leak int
 ("Ask to join" → "Asking to be let in…" → "Leave call") and plays English speech, so the whole join → relay →
 callback path runs without a real meeting.
 
+`/docs`, `/redoc` and `/openapi.json` are not served (they would expose the API without the key). Set
+`CALLISTO_ENABLE_DOCS=true` on a local dev instance to turn them on.
+
 The old control panel (`/ui`) is not served in this branch: every route needs the internal key and the page does
 not send one.
 

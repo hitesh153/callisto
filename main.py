@@ -101,11 +101,19 @@ async def lifespan(app: FastAPI):
 # App
 # ---------------------------------------------------------------------------
 
+# The OpenAPI schema and Swagger UI describe every route and are served
+# without the internal key, so they are off unless CALLISTO_ENABLE_DOCS=true
+# (local development only).
+_docs = os.getenv("CALLISTO_ENABLE_DOCS", "").strip().lower() in ("1", "true", "yes")
+
 app = FastAPI(
     title="Callisto — AI Meeting Bot",
     description="Self-hosted AI agent for Google Meet. No third-party infra.",
     version="1.0.0",
     lifespan=lifespan,
+    docs_url="/docs" if _docs else None,
+    redoc_url="/redoc" if _docs else None,
+    openapi_url="/openapi.json" if _docs else None,
 )
 
 # Server-to-server API: no browser origins unless CALLISTO_CORS_ORIGINS lists them.

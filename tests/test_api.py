@@ -63,6 +63,11 @@ def test_websocket_needs_the_key(client):
             ws.receive_text()
 
 
+def test_no_open_docs_or_schema_by_default(client):
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 404, path
+
+
 def test_no_open_ui_and_no_cors_by_default(client):
     assert client.get("/ui/").status_code == 404 and client.get("/").status_code == 404
     r = client.options("/join", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
