@@ -21,6 +21,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         pulseaudio pulseaudio-utils xvfb xauth \
         ca-certificates curl gnupg fonts-liberation fonts-noto-color-emoji \
         procps tini \
+        libatomic1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Google Chrome (amd64 only; Google ships no Linux arm64 build).
