@@ -66,18 +66,18 @@ else
   ok "switchaudio-osx installed"
 fi
 
-# ── Step 4: Python 3.11+ ──────────────────────────────────────────────────────
+# ── Step 4: Python 3.12+ ──────────────────────────────────────────────────────
 step "[4/6] Checking Python version..."
-PYTHON=$(command -v python3.11 || command -v python3.12 || command -v python3.13 || command -v python3)
+PYTHON=$(command -v python3.13 || command -v python3.12 || command -v python3)
 PYVER=$($PYTHON --version 2>&1 | awk '{print $2}')
 MAJOR=$(echo $PYVER | cut -d. -f1)
 MINOR=$(echo $PYVER | cut -d. -f2)
 
-if [ "$MAJOR" -ge 3 ] && [ "$MINOR" -ge 11 ]; then
+if [ "$MAJOR" -ge 3 ] && [ "$MINOR" -ge 12 ]; then
   ok "Python $PYVER ($PYTHON)"
 else
-  err "Python 3.11+ is required (found $PYVER)"
-  echo "  Install: brew install python@3.11"
+  err "Python 3.12+ is required (numpy 2.5) (found $PYVER)"
+  echo "  Install: brew install python@3.13"
   exit 1
 fi
 

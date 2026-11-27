@@ -23,7 +23,7 @@ The bot joins a Google Meet call as a browser participant via Playwright, routes
 ## Prerequisites
 
 - **macOS** (required - BlackHole and SwitchAudioSource are macOS-only)
-- **Python 3.11+**
+- **Python 3.12+** (3.13 recommended; numpy 2.5 needs >= 3.12)
 - **Google Chrome** installed at `/Applications/Google Chrome.app`
 - **Homebrew**
 
@@ -527,8 +527,26 @@ not send one.
 ### Unit tests
 
 ```bash
-python3.11 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/python -m pytest -q
+python3.13 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/python -m pytest -q
 ```
+
+Pipecat mode has an offline self-test (no keys, no network, no audio devices): with `requirements.txt` installed,
+`python -W error::DeprecationWarning scripts/pipecat_selftest.py` (inside a `WITH_PIPECAT=true` image too).
+
+### Versions
+
+- Image `python:3.13-slim-trixie` (Debian 13). trixie renamed `libasound2` to `libasound2t64`; Google Chrome's
+  `.deb` from dl.google.com installs as-is.
+- LiveKit: `livekit` 1.3.0 (rtc) and `livekit-api` 2.0.1. The platform worker's livekit-agents 1.9.0 pins
+  `livekit==1.2.1` and `livekit-api<2`; that does not bind Callisto (separate process and image, it only talks to
+  the same LiveKit server). livekit-api 2.0 only moved to livekit-protocol 2.x; `AccessToken`, `VideoGrants`,
+  `LiveKitAPI` and `DeleteRoomRequest` (used by `scripts/relay_selftest.py`) are unchanged.
+- Pipecat (legacy mode): `pipecat-ai` 1.17.0. Migration from 0.0.108: `OpenAILLMContext` -> `LLMContext`;
+  `PipelineParams(allow_interruptions=False)` (silently ignored in 1.x) -> `AlwaysUserMuteStrategy` on the user
+  aggregator; `PipelineTask`/`PipelineRunner` -> `PipelineWorker`/`WorkerRunner`; TTS/LLM voice and model go in
+  `Settings`; the `silero`/`elevenlabs`/`cartesia` extras are gone (in core). The 1.x user aggregator also adds
+  Smart Turn v3 end-of-turn detection by default. Verified offline only (`scripts/pipecat_selftest.py`), not
+  against live Deepgram/OpenAI/TTS.
 
 ### Real Google Meet (guest)
 

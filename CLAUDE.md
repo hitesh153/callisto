@@ -6,7 +6,9 @@ Default `PIPELINE_MODE=relay`: `pipeline/relay_session.py` runs browser launch +
 tracks → `callisto_output` → `callisto_mic`) with a LiveKit room. No AI keys, no PyAudio, no Pipecat imports
 (Pipecat is lazy-imported only for `PIPELINE_MODE=pipecat`). Auth: `auth.py` (`X-Internal-Key`, every route but
 `/health`); weak keys refused off loopback (`config.check_startup_security`). URLs: `meet_url.py`. Docker:
-`Dockerfile`, `docker/entrypoint.sh`. Tests: `pytest` in `tests/`; selftests in `scripts/*_selftest.py`.
+`Dockerfile` (`python:3.13-slim-trixie`), `docker/entrypoint.sh`. Tests: `pytest` in `tests/` (Python 3.13 venv,
+`requirements-dev.txt`); selftests in `scripts/*_selftest.py`. Versions and why: README "Versions" (pipecat-ai 1.17,
+livekit 1.3 / livekit-api 2.x, newer than the platform worker's livekit-agents pins on purpose).
 
 ## Overview
 Self-hosted AI meeting bot that joins Google Meet calls via browser automation (Playwright), captures meeting audio through BlackHole virtual audio devices (macOS), processes speech through a Pipecat voice pipeline (VAD → STT → LLM → TTS), and injects bot responses back into the meeting.
@@ -86,7 +88,7 @@ Set `TTS_PROVIDER` in `.env` to one of: `deepgram`, `elevenlabs`, `cartesia`.
 - macOS CoreAudio introduces a quality ceiling on all virtual audio devices (~20kHz cutoff); this is OS-level, not fixable via software
 
 ## Conversation History
-Managed by Pipecat's `OpenAILLMContext` + `LLMContextAggregatorPair`:
+Managed by Pipecat's `LLMContext` + `LLMContextAggregatorPair`:
 - `UserContextAggregator` converts `TranscriptionFrame` → `LLMContextFrame`
 - `AssistantContextAggregator` captures LLM response back into context
 - No manual history trimming yet — works for meetings under ~1 hour
@@ -126,7 +128,7 @@ curl -X POST http://127.0.0.1:8765/join -H 'Content-Type: application/json' -d '
 
 ## Environment
 - macOS only (BlackHole + SwitchAudioSource dependency)
-- Python 3.11+ with venv
+- Python 3.12+ with venv (3.13 recommended; the Docker image uses 3.13)
 - Requires: BlackHole 2ch + BlackHole 16ch installed (+ reboot after install)
 - Requires: Google account signed in via `python scripts/setup_profile.py`
 - Requires: SwitchAudioSource CLI (`brew install switchaudio-osx`)
