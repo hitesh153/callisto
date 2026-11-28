@@ -21,7 +21,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from config import check_startup_security, get_settings
+from config import check_startup_security, get_settings, is_loopback
 from models.schemas import HealthResponse
 from routers.bot_router import router as bot_router
 from routers.ws_router import router as ws_router
@@ -76,6 +76,8 @@ async def lifespan(app: FastAPI):
 
     check_startup_security(settings)  # weak key off loopback -> refuse to start
     logger.info("  pipeline_mode=%s stub_meet=%s", settings.pipeline_mode, settings.stub_meet)
+    if settings.stub_meet and not is_loopback(settings.fastapi_host):
+        logger.warning("STUB_MEET is on while bound to %s: dev/test only, never in production.", settings.fastapi_host)
 
     app.state.blackhole_ok = audio_devices_ok(settings)
     if app.state.blackhole_ok:
@@ -150,10 +152,13 @@ async def health():
     """Service health, virtual audio devices, and active session count (no auth)."""
     settings = get_settings()
     sm: SessionManager = app.state.session_manager
+    # Degraded (still HTTP 200, so the process is not restarted): without the
+    # virtual audio devices the service runs but no bot can join a meeting.
+    audio_ok = bool(getattr(app.state, "blackhole_ok", False))
     return HealthResponse(
-        status="ok",
+        status="ok" if audio_ok else "degraded",
         pipeline_mode=settings.pipeline_mode,
-        audio_devices="found" if getattr(app.state, "blackhole_ok", False) else "not_found",
+        audio_devices="found" if audio_ok else "not_found",
         active_sessions=sm.active_count,
         max_sessions=settings.max_concurrent_sessions,
     )

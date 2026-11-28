@@ -30,4 +30,4 @@ for _ in $(seq 1 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
 echo "[entrypoint] Xvfb on :99; browser=$CHROME_EXECUTABLE_PATH ($("$CHROME_EXECUTABLE_PATH" --version 2>/dev/null || echo 'version unknown'))"
 
 if [ "$#" -gt 0 ]; then exec "$@"; fi
-exec uvicorn main:app --host "${FASTAPI_HOST:-0.0.0.0}" --port "${FASTAPI_PORT:-8765}"
+exec uvicorn main:app --host "${FASTAPI_HOST:-0.0.0.0}" --port "${FASTAPI_PORT:-${PORT:-8765}}"

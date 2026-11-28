@@ -57,7 +57,8 @@ RUN chmod +x /app/docker/entrypoint.sh
 
 USER callisto
 ENV HOME=/home/callisto XDG_RUNTIME_DIR=/tmp/callisto-runtime \
-    FASTAPI_HOST=0.0.0.0 FASTAPI_PORT=8765 PIPELINE_MODE=relay
+    FASTAPI_HOST=0.0.0.0 PIPELINE_MODE=relay
+# Port: FASTAPI_PORT, else the platform's PORT, else 8765 (docker/entrypoint.sh).
 
 EXPOSE 8765
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/docker/entrypoint.sh"]

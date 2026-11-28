@@ -114,3 +114,13 @@ def test_relay_mode_imports_no_pipecat_or_pyaudio(client):
     import pipeline.relay_session  # noqa: F401  (the real relay runner)
 
     assert "pipecat" not in sys.modules and "pyaudio" not in sys.modules
+
+
+def test_health_is_degraded_without_audio_devices(client):
+    from main import app
+    app.state.blackhole_ok = False
+    r = client.get("/health")
+    assert r.status_code == 200 and r.json()["status"] == "degraded" and r.json()["audio_devices"] == "not_found"
+    app.state.blackhole_ok = True
+    r = client.get("/health")
+    assert r.json()["status"] == "ok" and r.json()["audio_devices"] == "found"

@@ -522,7 +522,7 @@ class GoogleMeetDriver:
                     raise GoogleMeetError(
                         "Meet rejected the bot: 'You can't join this video call'. "
                         "The meeting may require host admission — have the host admit the bot from the People panel, "
-                        "or use a meeting link where the bot's account (hgoyal@ruh.ai) is the host."
+                        "or use a meeting link hosted by the bot's own Google account."
                     )
         except GoogleMeetError:
             raise

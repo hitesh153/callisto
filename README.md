@@ -313,7 +313,7 @@ Create `.env` from `.env.example`. All settings are optional except API keys.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `FASTAPI_HOST` | `127.0.0.1` | Bind address |
-| `FASTAPI_PORT` | `8765` | API port |
+| `FASTAPI_PORT` | `8765` | API port (falls back to the platform's `PORT`) |
 | `MAX_CONCURRENT_SESSIONS` | `1` | Max simultaneous bots (limited by audio routing) |
 | `SILENCE_TIMEOUT_SEC` | `300` | Auto-leave after N seconds of silence |
 

@@ -7,6 +7,7 @@ import platform
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _IS_MAC = platform.system() == "Darwin"
@@ -127,15 +128,23 @@ class Settings(BaseSettings):
     chrome_profile_dir: str = "./chrome_profile"
 
     # === Service ===
+    # dev | prod. prod refuses dev-only switches (STUB_MEET) at startup.
+    environment: str = "dev"
     fastapi_host: str = "127.0.0.1"
-    fastapi_port: int = 8765
+    # FASTAPI_PORT, else the platform's PORT (e.g. Render), else 8765.
+    fastapi_port: int = Field(8765, validation_alias=AliasChoices("FASTAPI_PORT", "PORT", "fastapi_port"))
     max_concurrent_sessions: int = 1
     silence_timeout_sec: int = 300  # auto-leave after 5min of silence
 
 
 def check_startup_security(settings: "Settings") -> None:
-    """Refuse a weak internal key (or the stub page) unless bound to loopback."""
+    """Refuse a weak internal key unless bound to loopback, and the stub Meet
+    page when ENVIRONMENT=prod. (Off loopback the stub is still allowed outside
+    prod: the local Docker E2E binds 0.0.0.0 inside the container; it is logged
+    as a warning.)"""
     loopback = is_loopback(settings.fastapi_host)
+    if settings.stub_meet and (settings.environment or "").strip().lower() in ("prod", "production"):
+        raise RuntimeError("STUB_MEET must not be set when ENVIRONMENT=prod (it replaces Google Meet with a local page).")
     if insecure_key(settings.callisto_internal_key) and not loopback:
         raise RuntimeError(
             f"CALLISTO_INTERNAL_KEY is missing/weak but FASTAPI_HOST={settings.fastapi_host} is not loopback; "
