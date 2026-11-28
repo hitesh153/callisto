@@ -15,7 +15,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import os
+import asyncio
 import subprocess
+import time
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -147,6 +149,9 @@ if get_settings().stub_meet and stub_dir.exists():
     app.mount("/stub", StaticFiles(directory=str(stub_dir), html=True), name="stub")
 
 
+AUDIO_RECHECK_SEC = 5.0
+
+
 @app.get("/health", response_model=HealthResponse, tags=["System"])
 async def health():
     """Service health, virtual audio devices, and active session count (no auth)."""
@@ -154,6 +159,13 @@ async def health():
     sm: SessionManager = app.state.session_manager
     # Degraded (still HTTP 200, so the process is not restarted): without the
     # virtual audio devices the service runs but no bot can join a meeting.
+    # Relay mode re-checks (two quick pactl calls, cached a few seconds), so a
+    # PulseAudio that came up late -- or died -- shows on the next call.
+    if settings.pipeline_mode == "relay":
+        now = time.monotonic()
+        if now - getattr(app.state, "audio_checked_at", 0.0) > AUDIO_RECHECK_SEC:
+            app.state.blackhole_ok = await asyncio.to_thread(audio_devices_ok, settings)
+            app.state.audio_checked_at = now
     audio_ok = bool(getattr(app.state, "blackhole_ok", False))
     return HealthResponse(
         status="ok" if audio_ok else "degraded",

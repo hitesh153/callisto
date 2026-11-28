@@ -116,11 +116,14 @@ def test_relay_mode_imports_no_pipecat_or_pyaudio(client):
     assert "pipecat" not in sys.modules and "pyaudio" not in sys.modules
 
 
-def test_health_is_degraded_without_audio_devices(client):
-    from main import app
-    app.state.blackhole_ok = False
+def test_health_rechecks_audio_and_is_degraded_without_it(client, monkeypatch):
+    import main
+    state = {"ok": False}
+    monkeypatch.setattr(main, "audio_devices_ok", lambda settings: state["ok"])
+    main.app.state.audio_checked_at = 0.0
     r = client.get("/health")
     assert r.status_code == 200 and r.json()["status"] == "degraded" and r.json()["audio_devices"] == "not_found"
-    app.state.blackhole_ok = True
+    state["ok"] = True                       # PulseAudio came up after boot
+    main.app.state.audio_checked_at = 0.0    # past the short cache
     r = client.get("/health")
     assert r.json()["status"] == "ok" and r.json()["audio_devices"] == "found"
