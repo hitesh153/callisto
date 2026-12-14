@@ -120,6 +120,23 @@ async def launch_browser(
     return context
 
 
+def load_google_cookies(path: str) -> list[dict]:
+    """Cookies from a Playwright storage_state file, or [] when there is no
+    usable file. Never logs cookie values."""
+    import json
+
+    if not path or not os.path.isfile(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            state = json.load(f)
+        cookies = [c for c in state.get("cookies", []) if "google" in c.get("domain", "")]
+    except Exception as e:
+        logger.warning("Google sign-in file %s is unreadable (%s); joining as a guest", path, type(e).__name__)
+        return []
+    return cookies
+
+
 async def close_browser(context: BrowserContext) -> None:
     """Gracefully close the browser context."""
     try:

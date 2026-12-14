@@ -18,7 +18,13 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 
 from browser.google_meet import GoogleMeetDriver, GoogleMeetError
-from browser.playwright_driver import close_browser, launch_browser, make_guest_profile_dir, remove_profile_dir
+from browser.playwright_driver import (
+    close_browser,
+    launch_browser,
+    load_google_cookies,
+    make_guest_profile_dir,
+    remove_profile_dir,
+)
 from config import get_settings
 from meet_url import meet_code
 from pipeline.livekit_relay import LiveKitRelay
@@ -91,13 +97,22 @@ async def run_relay_session(session: "BotSession") -> None:
         async with async_playwright() as pw:
             try:
                 context = await launch_browser(pw, settings.chrome_executable_path, profile_dir)
+                # A saved Google sign-in turns the guest into a signed-in bot
+                # account (fresh profile each session, cookies added).
+                signed_in = False
+                if session.guest:
+                    cookies = load_google_cookies(settings.google_auth_state_file)
+                    if cookies:
+                        await context.add_cookies(cookies)
+                        signed_in = True
+                        logger.info("Session %s joins signed in (%d Google cookies)", session.session_id, len(cookies))
                 meet = GoogleMeetDriver(context)
                 navigate_url = stub_url_for(session.meeting_url, settings.fastapi_port) if settings.stub_meet else None
                 try:
                     await meet.join(
                         session.meeting_url,
                         session.persona_name,
-                        guest=session.guest,
+                        guest=session.guest and not signed_in,
                         admission_timeout_sec=settings.guest_admission_timeout_sec,
                         on_waiting=lambda: session.update_status("waiting_admission"),
                         navigate_url=navigate_url,

@@ -9,3 +9,6 @@ chrome_profile/
 *.log
 .claude/
 .pytest_cache/
+
+# Saved Google sign-in for the bot account (a credential)
+google-auth-state*.json

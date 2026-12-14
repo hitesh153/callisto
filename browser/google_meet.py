@@ -463,8 +463,8 @@ class GoogleMeetDriver:
                     "The host must allow guests (people without a Google account / outside the organisation)."
                 )
             raise GoogleMeetError(
-                "Redirected to Google sign-in. "
-                "Open Chrome manually at chrome_profile/, sign into a Google account, then retry."
+                "Redirected to Google sign-in: the bot's saved Google sign-in is missing or expired. "
+                "Capture it again with scripts/capture_google_signin.py and update the secret file."
             )
 
         # Wait for the lobby to appear (any of several known selectors)

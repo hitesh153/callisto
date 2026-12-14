@@ -56,6 +56,11 @@ class Settings(BaseSettings):
 
     # === Guest join ===
     guest_admission_timeout_sec: int = 120   # wait for the host to admit the bot
+    # Saved Google sign-in (Playwright storage_state JSON: cookies for a bot
+    # Google account). When the file exists the bot joins signed in, because
+    # Meet refuses anonymous guests from cloud IPs. On Render: a Secret File.
+    # Create it with scripts/capture_google_signin.py. It is a credential.
+    google_auth_state_file: str = "/etc/secrets/google-auth-state.json"
     max_session_sec: int = 3 * 3600          # hard cap per meeting session
     # Dev/test only: Chrome is sent to a local stub page that mimics the Meet
     # lobby instead of meet.google.com (the requested URL is still validated).
