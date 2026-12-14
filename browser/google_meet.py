@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 from typing import Callable, Optional
 
 from playwright._impl._errors import TargetClosedError
@@ -476,6 +477,7 @@ class GoogleMeetDriver:
         await self._check_rejection(page)
         await self._check_same_account_conflict(page)
 
+        await self._continue_as_guest(page)
         await self._set_display_name(page, bot_name)
         await self._configure_av(page)
         await self._click_join(page)
@@ -552,6 +554,7 @@ class GoogleMeetDriver:
         Uses text-based selectors (resilient to Meet UI changes).
         """
         selectors = [
+            "text=Continue as guest",
             "text=Join now",
             "text=Ask to join",
             "text=Ready to join",
@@ -566,6 +569,22 @@ class GoogleMeetDriver:
             except (PlaywrightTimeout, TargetClosedError):
                 continue
         return False
+
+    async def _continue_as_guest(self, page: Page) -> None:
+        """Meet's signed-out pre-join screen (Dec 2026) offers "Continue as
+        guest" or "Sign in"; the name field and "Ask to join" appear only
+        after the guest button is clicked."""
+        try:
+            btn = page.get_by_role("button", name=re.compile("continue as guest", re.I)).first
+            if await btn.is_visible(timeout=1500):
+                await self._human_delay(100, 300)
+                await btn.click()
+                logger.info("Clicked 'Continue as guest'")
+                await page.wait_for_selector("input[placeholder*='name' i], input[aria-label*='name' i]", timeout=8000)
+        except TargetClosedError:
+            raise
+        except Exception as e:
+            logger.info("No 'Continue as guest' step (%s)", type(e).__name__)
 
     async def _set_display_name(self, page: Page, name: str) -> None:
         name_selectors = [

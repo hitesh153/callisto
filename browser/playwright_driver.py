@@ -1,7 +1,6 @@
 """
 Callisto — Playwright Driver
-Launches a real Chrome instance with a persistent profile and stealth patches
-to avoid bot detection on Google Meet.
+Launches a real Chrome instance with a persistent profile.
 Platform-aware: supports macOS (SwitchAudioSource) and Linux (pactl).
 """
 from __future__ import annotations
@@ -20,7 +19,6 @@ from playwright.async_api import (
     Playwright,
     async_playwright,
 )
-from playwright_stealth import Stealth
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +74,7 @@ async def launch_browser(
     profile_dir: str,
 ) -> BrowserContext:
     """
-    Launch Chrome with a persistent profile and stealth patches.
+    Launch Chrome with a persistent profile.
 
     We use launch_persistent_context so that cookies, sessions, and local
     storage survive across bot restarts — this is important for Google Meet
@@ -104,8 +102,9 @@ async def launch_browser(
         viewport={"width": 1280, "height": 720},
     )
 
-    # Apply stealth patches to all pages in this context
-    await Stealth().apply_stealth_async(context)
+    # No playwright-stealth: Google Meet refuses guests whose page carries its
+    # patches ("You can't join this video call", Dec 2026). The
+    # AutomationControlled flag above is enough to hide navigator.webdriver.
 
     # Bring Chrome to the foreground (macOS only — not needed on Linux/headless)
     if IS_MAC:
